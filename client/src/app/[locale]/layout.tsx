@@ -160,7 +160,14 @@ export default async function RootLayout({
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: JSON.stringify(generateBreadcrumbs(pathname)) }}
         />
-        <Script defer src="https://cloud.umami.is/script.js" data-website-id="94eb72c7-682e-423f-be42-9708f375cbe8"/>
+        <Script
+          defer
+          src="https://cloud.umami.is/script.js"
+          data-website-id="94eb72c7-682e-423f-be42-9708f375cbe8"
+          data-do-not-track="true"
+          data-domains="chessperiment.app,www.chessperiment.app"
+          data-exclude-search="true"
+        />
       </head>
       <body className="bg-bg transition-colors duration-300 dark:bg-stone-950 min-h-screen flex flex-col">
         <SessionWrapper>

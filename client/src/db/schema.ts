@@ -120,6 +120,15 @@ export const communityFeedback = pgTable('community_feedback', {
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
+// "How did you find Chessperiment?" survey answers (written by actions/survey.ts, read by the
+// task dashboard). RLS is enabled with no policies as a safeguard.
+export const referralResponses = pgTable('referral_responses', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  source: text('source').notNull(), // one of REFERRAL_SOURCES (see actions/survey.ts)
+  detail: text('detail'), // free text, only for 'Other'
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}).enableRLS();
+
 export const boards = pgTable('boards', {
   id: uuid('id').defaultRandom().primaryKey(),
   userId: text('user_id').notNull(),
