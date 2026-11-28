@@ -17,6 +17,11 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const { messages, projectId, currentPage } = body;
 
+    // Chat content goes to an external AI provider -> only with the user's explicit opt-in.
+    if (body.aiConsent !== true) {
+      return NextResponse.json({ error: 'AI consent required' }, { status: 403 });
+    }
+
     if (!messages || !Array.isArray(messages)) {
       return NextResponse.json({ error: 'messages array is required' }, { status: 400 });
     }

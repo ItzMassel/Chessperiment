@@ -1,6 +1,12 @@
-import { eq, desc, sql } from 'drizzle-orm';
+import { eq, desc, sql, or, inArray } from 'drizzle-orm';
+import { rm } from 'fs/promises';
+import path from 'path';
 import { db } from './index';
-import { userStats, gameHistory } from './schema';
+import {
+  userStats, gameHistory, projects, boards, pieceSets, customPieces, pixelPieces,
+  notifications, creatorProfiles, marketplaceItems, marketplaceReviews, marketplaceReports,
+  communityFeedback, users, verificationTokens,
+} from './schema';
 import type { GameResult, UserStats } from '@/types/firestore';
 
 export async function saveGameResult(gameResult: GameResult): Promise<void> {
@@ -63,9 +69,107 @@ export async function getUserGameHistory(userId: string, limitNum: number = 10):
   }));
 }
 
+/**
+ * Deletes everything we store about a user (GDPR Art. 17):
+ * game stats/history, projects, boards, piece sets, pieces, notifications, marketplace items,
+ * reviews, reports, creator profile (incl. follower links), feedback sent with their e-mail,
+ * pending verification tokens, the account itself (cascades to linked OAuth accounts, sessions,
+ * password-reset tokens) and the uploaded image files on disk.
+ *
+ * Not deletable from here: a legacy Firebase Auth record (only exists at Google for users who
+ * have not logged in since the move to our own login) - see the privacy policy.
+ */
 export async function deleteUserAccount(userId: string): Promise<void> {
-  await db.delete(userStats).where(eq(userStats.userId, userId));
-  await db.delete(gameHistory).where(eq(gameHistory.userId, userId));
+  await db.transaction(async (tx) => {
+    const [user] = await tx.select({ email: users.email })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    const email = user?.email?.trim().toLowerCase() || null;
+
+    const [profile] = await tx.select({ handle: creatorProfiles.handle })
+      .from(creatorProfiles)
+      .where(eq(creatorProfiles.userId, userId))
+      .limit(1);
+    const handle = profile?.handle ?? null;
+
+    // Reviews written on other people's items: take them out of the item's rating again.
+    const ownReviews = await tx.select({
+      id: marketplaceReviews.id,
+      itemId: marketplaceReviews.marketplaceItemId,
+      rating: marketplaceReviews.rating,
+    }).from(marketplaceReviews).where(eq(marketplaceReviews.userId, userId));
+
+    for (const review of ownReviews) {
+      await tx.update(marketplaceItems)
+        .set({
+          starsTotal: sql`GREATEST(${marketplaceItems.starsTotal} - ${review.rating}, 0)`,
+          starsCount: sql`GREATEST(${marketplaceItems.starsCount} - 1, 0)`,
+          reviewCount: sql`GREATEST(${marketplaceItems.reviewCount} - 1, 0)`,
+          rating: sql`CASE WHEN ${marketplaceItems.starsCount} - 1 > 0 THEN (${marketplaceItems.starsTotal} - ${review.rating})::float / (${marketplaceItems.starsCount} - 1) ELSE 0 END`,
+        })
+        .where(eq(marketplaceItems.id, review.itemId));
+    }
+    if (ownReviews.length > 0) {
+      await tx.delete(marketplaceReviews).where(inArray(marketplaceReviews.id, ownReviews.map(r => r.id)));
+    }
+
+    // Own marketplace items (their reviews are removed by the foreign key cascade).
+    if (handle) {
+      await tx.delete(marketplaceItems).where(eq(marketplaceItems.creatorHandle, handle));
+      // Keep other people's notifications, but strip this user's name/picture from them.
+      await tx.update(notifications)
+        .set({ actorHandle: null, actorPhotoUrl: null })
+        .where(eq(notifications.actorHandle, handle));
+    }
+
+    // Reports this user filed or that were filed about this user's content.
+    await tx.delete(marketplaceReports).where(
+      or(eq(marketplaceReports.reporterUserId, userId), eq(marketplaceReports.creatorUserId, userId))
+    );
+
+    // Follower links in other profiles, then the profile itself.
+    const asJson = JSON.stringify([userId]);
+    await tx.update(creatorProfiles)
+      .set({
+        followers: sql`${creatorProfiles.followers} - ${userId}::text`,
+        following: sql`${creatorProfiles.following} - ${userId}::text`,
+      })
+      .where(or(
+        sql`${creatorProfiles.followers} @> ${asJson}::jsonb`,
+        sql`${creatorProfiles.following} @> ${asJson}::jsonb`,
+      ));
+    await tx.delete(creatorProfiles).where(eq(creatorProfiles.userId, userId));
+
+    // Everything else keyed to the user id.
+    await tx.delete(userStats).where(eq(userStats.userId, userId));
+    await tx.delete(gameHistory).where(eq(gameHistory.userId, userId));
+    await tx.delete(projects).where(eq(projects.userId, userId));
+    await tx.delete(boards).where(eq(boards.userId, userId));
+    await tx.delete(pieceSets).where(eq(pieceSets.userId, userId));
+    await tx.delete(customPieces).where(eq(customPieces.userId, userId));
+    await tx.delete(pixelPieces).where(eq(pixelPieces.userId, userId));
+    await tx.delete(notifications).where(eq(notifications.userId, userId));
+
+    // Things stored under the e-mail address instead of the user id.
+    if (email) {
+      await tx.delete(communityFeedback).where(sql`lower(${communityFeedback.email}) = ${email}`);
+      await tx.delete(verificationTokens).where(sql`lower(${verificationTokens.identifier}) = ${email}`);
+    }
+
+    // The account itself (cascades to accounts, sessions, password_reset_tokens).
+    await tx.delete(users).where(eq(users.id, userId));
+  });
+
+  // Uploaded images (avatars, marketplace thumbnails) live on disk, outside the database.
+  const safeUserId = userId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  for (const bucket of ['avatars', 'marketplace-thumbnails']) {
+    try {
+      await rm(path.join(process.cwd(), 'public', 'uploads', bucket, safeUserId), { recursive: true, force: true });
+    } catch (error) {
+      console.error(`Could not delete uploads (${bucket}) of deleted user`, error);
+    }
+  }
 }
 
 export async function updateUserName(userId: string, newName: string): Promise<void> {

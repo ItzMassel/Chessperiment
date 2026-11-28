@@ -2,10 +2,32 @@
 
 import { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Sparkles, X, Send, Trash2, Loader2, Bot, LogIn } from 'lucide-react';
+import { Sparkles, X, Send, Trash2, Loader2, Bot, LogIn, ShieldCheck } from 'lucide-react';
+import { useLocale } from 'next-intl';
 import { useAIAssistant } from '@/context/AIAssistantContext';
 import { Link } from '@/i18n/navigation';
 import AIMessage from './AIMessage';
+
+const CONSENT_TEXT = {
+  en: {
+    title: 'Before you use the AI assistant',
+    body: 'Your chat messages and the data of the variant you are working on are sent to an AI model (DeepSeek V4 Flash) through the service OpenRouter, which passes them on to providers with servers in the USA. Please do not type personal data (real names, addresses, e-mail addresses, ...) into the chat. Only continue if you agree. You can withdraw your consent at any time.',
+    accept: 'I agree - use AI assistant',
+    policy: 'Privacy policy',
+    placeholder: 'Please agree first (see above)',
+    note: 'Sent to DeepSeek V4 via OpenRouter (USA). No personal data, please.',
+    withdraw: 'Withdraw consent',
+  },
+  de: {
+    title: 'Bevor du den KI-Assistenten nutzt',
+    body: 'Deine Chat-Nachrichten und die Daten der Variante, an der du arbeitest, werden an ein KI-Modell (DeepSeek V4 Flash) geschickt. Das läuft über den Dienst OpenRouter, der sie an Anbieter mit Servern in den USA weitergibt. Bitte gib keine persönlichen Daten (echte Namen, Adressen, E-Mail-Adressen ...) in den Chat ein. Mach nur weiter, wenn du einverstanden bist. Du kannst deine Einwilligung jederzeit widerrufen.',
+    accept: 'Ich stimme zu - KI-Assistent nutzen',
+    policy: 'Datenschutzerklärung',
+    placeholder: 'Bitte zuerst zustimmen (siehe oben)',
+    note: 'Geht an DeepSeek V4 über OpenRouter (USA). Bitte keine persönlichen Daten.',
+    withdraw: 'Einwilligung widerrufen',
+  },
+} as const;
 
 export default function AIAssistantPanel() {
   const {
@@ -17,10 +39,17 @@ export default function AIAssistantPanel() {
     authLoading,
     togglePanel,
     sendMessage,
-    clearMessages
+    clearMessages,
+    hasAIConsent,
+    grantAIConsent,
+    revokeAIConsent,
   } = useAIAssistant();
 
+  const locale = useLocale();
+  const tx = CONSENT_TEXT[locale === 'de' ? 'de' : 'en'];
+
   const needsAuth = !isAuthenticated && !authLoading;
+  const needsConsent = !needsAuth && !hasAIConsent;
 
   const [input, setInput] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -39,7 +68,7 @@ export default function AIAssistantPanel() {
   }, [isOpen]);
 
   const handleSend = () => {
-    if (!input.trim() || isLoading || needsAuth) return;
+    if (!input.trim() || isLoading || needsAuth || needsConsent) return;
     sendMessage(input);
     setInput('');
   };
@@ -145,7 +174,30 @@ export default function AIAssistantPanel() {
                 </div>
               )}
 
-              {!needsAuth && visibleMessages.length === 0 && (
+              {needsConsent && (
+                <div className="flex flex-col items-center justify-center h-full text-center gap-4 pb-20 px-5">
+                  <div className="w-14 h-14 rounded-2xl bg-purple-500/20 flex items-center justify-center">
+                    <ShieldCheck className="w-7 h-7 text-purple-400" />
+                  </div>
+                  <div>
+                    <p className="text-sm font-semibold text-white/70">{tx.title}</p>
+                    <p className="text-xs text-white/40 mt-2 max-w-[290px] leading-relaxed">
+                      {tx.body}
+                    </p>
+                  </div>
+                  <button
+                    onClick={grantAIConsent}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-purple-500/90 text-white text-sm font-semibold hover:bg-purple-400 transition-all active:scale-95"
+                  >
+                    {tx.accept}
+                  </button>
+                  <Link href="/privacy-policy" className="text-xs text-white/40 underline hover:text-white/70">
+                    {tx.policy}
+                  </Link>
+                </div>
+              )}
+
+              {!needsAuth && hasAIConsent && visibleMessages.length === 0 && (
                 <div className="flex flex-col items-center justify-center h-full text-center gap-3 pb-20">
                   <div className="w-14 h-14 rounded-2xl bg-linear-to-br from-purple-500/20 to-indigo-600/20 flex items-center justify-center">
                     <Sparkles className="w-7 h-7 text-purple-400" />
@@ -196,19 +248,29 @@ export default function AIAssistantPanel() {
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
                   onKeyDown={handleKeyDown}
-                  placeholder={needsAuth ? 'Sign in to use the AI assistant' : 'Describe your chess variant...'}
+                  placeholder={needsAuth ? 'Sign in to use the AI assistant' : needsConsent ? tx.placeholder : 'Describe your chess variant...'}
                   className="flex-1 bg-transparent text-sm text-white placeholder-white/25 resize-none outline-none max-h-32 min-h-[20px] leading-relaxed"
                   rows={1}
-                  disabled={isLoading || needsAuth}
+                  disabled={isLoading || needsAuth || needsConsent}
                 />
                 <button
                   onClick={handleSend}
-                  disabled={!input.trim() || isLoading || needsAuth}
+                  disabled={!input.trim() || isLoading || needsAuth || needsConsent}
                   className="shrink-0 p-1.5 rounded-lg text-white/30 hover:text-white disabled:opacity-30 disabled:cursor-not-allowed hover:bg-white/10 transition-all"
                 >
                   <Send className="w-4 h-4" />
                 </button>
               </div>
+              {hasAIConsent && !needsAuth && (
+                <p className="mt-1.5 px-1 text-[10px] leading-snug text-white/25">
+                  {tx.note}{' '}
+                  <Link href="/privacy-policy" className="underline hover:text-white/50">{tx.policy}</Link>
+                  {' · '}
+                  <button type="button" onClick={revokeAIConsent} className="underline hover:text-white/50">
+                    {tx.withdraw}
+                  </button>
+                </p>
+              )}
             </div>
           </motion.div>
         )}

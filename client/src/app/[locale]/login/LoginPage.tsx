@@ -4,6 +4,7 @@ import { signIn } from "next-auth/react"
 import { useSearchParams } from "next/navigation"
 import Image from "next/image"
 import { outfit } from "@/lib/fonts"
+import { Link } from "@/i18n/navigation"
 
 import { useState } from "react"
 import SignUpForm from "@/components/auth/SignUpForm"
@@ -113,6 +114,15 @@ export default function LoginPage({ bungee }: { bungee: any }) {
                                 </div>
                                 <span className="tracking-tight">{t("continueWithGoogle")}</span>
                             </button>
+                            <p className="mt-3 text-center text-xs text-white/40 leading-relaxed">
+                                {t.rich("googleAgePrivacyNote", {
+                                    link: (chunks) => (
+                                        <Link href="/privacy-policy" className="underline hover:text-white/70">
+                                            {chunks}
+                                        </Link>
+                                    ),
+                                })}
+                            </p>
                         </>
                     )}
 
