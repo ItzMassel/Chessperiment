@@ -356,7 +356,17 @@ export default function Board({
   const [opponentRematchRequested, setOpponentRematchRequested] = useState(false);
 
   // Custom game data
-  const [customData, setCustomData] = useState<any>(null);
+  const [customData, setCustomDataState] = useState<any>(null);
+  const customDataSigRef = useRef<string>("");
+  // Ignore identical re-sends of the custom data (rejoin/reconnect/start events). Rebuilding the
+  // board from identical data resets it and re-renders everything, even while a piece is dragged.
+  const setCustomData = useCallback((d: any) => {
+    let sig = "";
+    try { sig = JSON.stringify(d); } catch { sig = ""; }
+    if (sig && customDataSigRef.current === sig) return;
+    customDataSigRef.current = sig;
+    setCustomDataState(d);
+  }, []);
   const [isCustomGame, setIsCustomGame] = useState(false);
   const [customBoard, setCustomBoard] = useState<BoardClass | null>(null);
   const boardColsRef = useRef(8);
@@ -1107,7 +1117,14 @@ export default function Board({
     return false;
   };
 
-  const handleDragStart = (e: DragStartEvent) => { setActivePiece(e.active.id as string); setSelectedPos(e.active.id as string); };
+  const handleDragStart = (e: DragStartEvent) => {
+    const id = e.active.id as string;
+    // Remember the piece itself: if the board is rebuilt mid-drag (e.g. the server re-sends the
+    // custom game data), the overlay must not go blank while the original is hidden.
+    setActivePiece((e.active.data.current as PieceType | undefined) ?? getPieceAt(id) ?? null);
+    setSelectedPos(id);
+  };
+  const handleDragCancel = () => { setActivePiece(null); };
   const handleDragEnd = (e: DragEndEvent) => {
     setActivePiece(null);
     const { active, over } = e;
@@ -1359,11 +1376,11 @@ export default function Board({
                         ...(customBoard ? { gridTemplateColumns: `repeat(${boardCols}, 1fr)` } : {})
                       }}
                     >
-                      <DndContext sensors={sensors} onDragEnd={handleDragEnd} onDragStart={handleDragStart}>
+                      <DndContext sensors={sensors} onDragEnd={handleDragEnd} onDragStart={handleDragStart} onDragCancel={handleDragCancel}>
                         {boardContent}
                         <DragOverlay dropAnimation={null}>
                           {activePiece ? (() => {
-                            const p = getPieceAt(activePiece);
+                            const p = activePiece as PieceType;
                             return p ? (
                               <div style={{ width: blockSize, height: blockSize, display: 'flex', alignItems: 'center', justifyItems: 'center', pointerEvents: 'none' }}>
                                 <PieceRenderer
