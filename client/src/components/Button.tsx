@@ -12,7 +12,7 @@ export default function Btn() {
         backgroundSize:"cover",
         backgroundRepeat:"no-repeat",
         backgroundPosition:"center",
-        fontFamily:'Rockwell',
+        fontFamily:"var(--font-zilla-slab), Rockwell, serif",
         color:"#F2FF00",
         textShadow:"-2px 2px 0 #F2FF0080",
         lineHeight:"30px",

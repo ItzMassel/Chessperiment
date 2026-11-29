@@ -28,6 +28,10 @@ function rowToProject(row: any): Project {
   };
 }
 
+/**
+ * Inserts a project without an id, otherwise updates it. `project.userId` must come from the
+ * session (or another trusted source): an update only matches a row that user already owns.
+ */
 export async function saveProject(project: Project): Promise<string> {
   const data = {
     userId: project.userId,
@@ -51,10 +55,12 @@ export async function saveProject(project: Project): Promise<string> {
   };
 
   if (project.id) {
-    await db.update(projects)
+    const [row] = await db.update(projects)
       .set(data as any)
-      .where(eq(projects.id, project.id));
-    return project.id;
+      .where(and(eq(projects.id, project.id), eq(projects.userId, project.userId)))
+      .returning({ id: projects.id });
+    if (!row) throw new Error('Project not found or unauthorized');
+    return row.id;
   } else {
     const [row] = await db.insert(projects)
       .values({ ...data, createdAt: new Date() } as any)

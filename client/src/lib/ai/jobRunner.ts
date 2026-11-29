@@ -11,9 +11,33 @@ const isOpenRouter = apiKey.startsWith('sk-or-');
 const baseURL = isOpenRouter ? 'https://openrouter.ai/api/v1' : 'https://api.deepseek.com';
 const model = isOpenRouter ? 'deepseek/deepseek-v4-flash' : 'deepseek-v4-flash';
 
+// Data protection: what users type into the assistant can contain personal data. It must NOT go
+// to api.deepseek.com (DeepSeek's own servers are in China, no EU adequacy decision, no SCCs).
+// We use the same model through OpenRouter and pin it to non-Chinese providers that do not
+// collect/train on prompts. Direct DeepSeek is only allowed for local development.
+const allowDirectDeepSeek =
+  process.env.AI_ALLOW_DIRECT_DEEPSEEK === 'true' && process.env.NODE_ENV !== 'production';
+
+// OpenRouter provider slugs (see openrouter.ai/deepseek/deepseek-v4-flash). Override with the
+// env var AI_ALLOWED_PROVIDERS (comma separated) if the provider list changes.
+const ALLOWED_PROVIDERS = (process.env.AI_ALLOWED_PROVIDERS || 'azure/us,deepinfra,fireworks,parasail')
+  .split(',')
+  .map(s => s.trim())
+  .filter(Boolean);
+// Belt and braces: never route to these, even if someone widens the allow-list by mistake.
+const BLOCKED_PROVIDERS = ['baidu', 'streamlake', 'siliconflow', 'deepseek'];
+
 // Created on first use so that `next build` doesn't need the API key
 let openaiClient: OpenAI | null = null;
-const getOpenAI = () => (openaiClient ??= new OpenAI({ baseURL, apiKey }));
+const getOpenAI = () => {
+  if (!isOpenRouter && !allowDirectDeepSeek) {
+    throw new Error(
+      'AI assistant is not available: DEEPSEEK_API_KEY must be an OpenRouter key (sk-or-...). ' +
+      'Direct calls to api.deepseek.com are blocked for data-protection reasons.'
+    );
+  }
+  return (openaiClient ??= new OpenAI({ baseURL, apiKey }));
+};
 
 const TOKEN_BUDGET = 400_000;
 const CLIENT_TOOL_TIMEOUT_MS = 5 * 60 * 1000;
@@ -63,6 +87,13 @@ const openaiMessages = [
         completionOptions.reasoning_effort = 'high';
       }
       if (tools && tools.length > 0) completionOptions.tools = tools;
+      if (isOpenRouter) {
+        completionOptions.provider = {
+          only: ALLOWED_PROVIDERS,
+          ignore: BLOCKED_PROVIDERS,
+          data_collection: 'deny',
+        };
+      }
 
       console.log(`[job:${job.id}] Calling LLM (${job.apiMessages.length} messages so far)`);
       const completion = await getOpenAI().chat.completions.create(completionOptions);
