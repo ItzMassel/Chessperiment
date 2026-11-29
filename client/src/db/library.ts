@@ -14,6 +14,10 @@ function parseCustomDate(val: any): Date {
   return new Date(val);
 }
 
+/**
+ * Inserts without an id, otherwise updates. `board.userId` must come from the session (or another
+ * trusted source): an update only matches a row that user already owns.
+ */
 export async function saveBoard(board: SavedBoard): Promise<string> {
   const data = {
     userId: board.userId,
@@ -35,10 +39,12 @@ export async function saveBoard(board: SavedBoard): Promise<string> {
   };
 
   if (board.id) {
-    await db.update(boards)
+    const [row] = await db.update(boards)
       .set(data as any)
-      .where(eq(boards.id, board.id));
-    return board.id;
+      .where(and(eq(boards.id, board.id), eq(boards.userId, board.userId)))
+      .returning({ id: boards.id });
+    if (!row) throw new Error('Board not found or unauthorized');
+    return row.id;
   } else {
     const [row] = await db.insert(boards)
       .values({ ...data, createdAt: new Date() } as any)
@@ -93,7 +99,15 @@ export async function toggleBoardStar(boardId: string, userId: string): Promise<
 
 // ==================== CUSTOM PIECES ====================
 
+/**
+ * Inserts without an id, otherwise updates. `piece.userId` must come from the session (or another
+ * trusted source): an update only matches a row that user already owns.
+ */
 export async function saveCustomPiece(piece: CustomPiece): Promise<string> {
+  if (piece.setId && !(await getPieceSet(piece.setId, piece.userId))) {
+    throw new Error('Piece set not found or unauthorized');
+  }
+
   const data = {
     setId: piece.setId || null,
     projectId: piece.projectId || null,
@@ -114,10 +128,12 @@ export async function saveCustomPiece(piece: CustomPiece): Promise<string> {
   };
 
   if (piece.id) {
-    await db.update(customPieces)
+    const [row] = await db.update(customPieces)
       .set(data as any)
-      .where(eq(customPieces.id, piece.id));
-    return piece.id;
+      .where(and(eq(customPieces.id, piece.id), eq(customPieces.userId, piece.userId)))
+      .returning({ id: customPieces.id });
+    if (!row) throw new Error('Custom piece not found or unauthorized');
+    return row.id;
   } else {
     const [row] = await db.insert(customPieces)
       .values({ ...data, createdAt: new Date() } as any)
@@ -149,6 +165,10 @@ export async function deleteCustomPiece(pieceId: string, userId: string): Promis
 
 // ==================== PIECE SETS ====================
 
+/**
+ * Inserts without an id, otherwise updates. `set.userId` must come from the session (or another
+ * trusted source): an update only matches a row that user already owns.
+ */
 export async function savePieceSet(set: PieceSet): Promise<string> {
   const data = {
     userId: set.userId,
@@ -161,10 +181,12 @@ export async function savePieceSet(set: PieceSet): Promise<string> {
   };
 
   if (set.id) {
-    await db.update(pieceSets)
+    const [row] = await db.update(pieceSets)
       .set(data as any)
-      .where(eq(pieceSets.id, set.id));
-    return set.id;
+      .where(and(eq(pieceSets.id, set.id), eq(pieceSets.userId, set.userId)))
+      .returning({ id: pieceSets.id });
+    if (!row) throw new Error('Piece set not found or unauthorized');
+    return row.id;
   } else {
     const [row] = await db.insert(pieceSets)
       .values({ ...data, createdAt: new Date() } as any)
@@ -183,6 +205,16 @@ export async function getUserPieceSets(userId: string): Promise<PieceSet[]> {
 export async function getPieceSet(setId: string, userId: string): Promise<PieceSet | null> {
   const [row] = await db.select()
     .from(pieceSets)
+    .where(and(eq(pieceSets.id, setId), eq(pieceSets.userId, userId)))
+    .limit(1);
+  if (!row) return null;
+  return row as unknown as PieceSet;
+}
+
+/** Loads a piece set without an ownership check. Only for published marketplace items. */
+export async function getPieceSetById(setId: string): Promise<PieceSet | null> {
+  const [row] = await db.select()
+    .from(pieceSets)
     .where(eq(pieceSets.id, setId))
     .limit(1);
   if (!row) return null;
@@ -192,7 +224,7 @@ export async function getPieceSet(setId: string, userId: string): Promise<PieceS
 export async function getSetPieces(setId: string, userId: string): Promise<CustomPiece[]> {
   const rows = await db.select()
     .from(customPieces)
-    .where(eq(customPieces.setId, setId));
+    .where(and(eq(customPieces.setId, setId), eq(customPieces.userId, userId)));
   return rows as unknown as CustomPiece[];
 }
 
