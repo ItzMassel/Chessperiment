@@ -13,6 +13,7 @@ import {
   getBoardById,
   saveBoard,
   getPieceSet,
+  getPieceSetById,
   savePieceSet,
   getSetPieces,
   saveCustomPiece,
@@ -301,9 +302,9 @@ async function resolveConfigData(item: MarketplaceItem): Promise<any | null> {
         return doc;
     }
     if (item.sourceType === 'pieceSet') {
-        const setDoc = await getPieceSet(item.sourceId, '');
+        const setDoc = await getPieceSetById(item.sourceId);
         if (!setDoc) return null;
-        const pieces = await getSetPieces(item.sourceId, '');
+        const pieces = await getSetPieces(item.sourceId, setDoc.userId);
         return { set: setDoc, pieces };
     }
     return null;

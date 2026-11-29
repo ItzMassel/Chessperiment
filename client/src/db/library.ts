@@ -104,6 +104,10 @@ export async function toggleBoardStar(boardId: string, userId: string): Promise<
  * trusted source): an update only matches a row that user already owns.
  */
 export async function saveCustomPiece(piece: CustomPiece): Promise<string> {
+  if (piece.setId && !(await getPieceSet(piece.setId, piece.userId))) {
+    throw new Error('Piece set not found or unauthorized');
+  }
+
   const data = {
     setId: piece.setId || null,
     projectId: piece.projectId || null,
@@ -201,6 +205,16 @@ export async function getUserPieceSets(userId: string): Promise<PieceSet[]> {
 export async function getPieceSet(setId: string, userId: string): Promise<PieceSet | null> {
   const [row] = await db.select()
     .from(pieceSets)
+    .where(and(eq(pieceSets.id, setId), eq(pieceSets.userId, userId)))
+    .limit(1);
+  if (!row) return null;
+  return row as unknown as PieceSet;
+}
+
+/** Loads a piece set without an ownership check. Only for published marketplace items. */
+export async function getPieceSetById(setId: string): Promise<PieceSet | null> {
+  const [row] = await db.select()
+    .from(pieceSets)
     .where(eq(pieceSets.id, setId))
     .limit(1);
   if (!row) return null;
@@ -210,7 +224,7 @@ export async function getPieceSet(setId: string, userId: string): Promise<PieceS
 export async function getSetPieces(setId: string, userId: string): Promise<CustomPiece[]> {
   const rows = await db.select()
     .from(customPieces)
-    .where(eq(customPieces.setId, setId));
+    .where(and(eq(customPieces.setId, setId), eq(customPieces.userId, userId)));
   return rows as unknown as CustomPiece[];
 }
 
