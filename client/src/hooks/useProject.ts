@@ -28,6 +28,10 @@ export function useProject(projectId: string, options: UseProjectOptions = {}) {
 
     const isGuest = projectId.startsWith('guest-');
 
+    // next-auth hands out a new user object every time the tab regains focus. Reloading on
+    // that would unmount the editors and throw away edits that are not saved yet.
+    const userId = user?.uid;
+
     const loadProject = useCallback(async () => {
         if (authLoading && !fromMarketplace) return; // Marketplace doesn't require auth to read
 
@@ -50,7 +54,7 @@ export function useProject(projectId: string, options: UseProjectOptions = {}) {
                     if (!suppressRedirect) router.push('/editor');
                     setError('Project not found');
                 }
-            } else if (user) {
+            } else if (userId) {
                 const result = await getProjectAction(projectId);
                 if (result.success && result.data) {
                     setProject(result.data);
@@ -69,7 +73,7 @@ export function useProject(projectId: string, options: UseProjectOptions = {}) {
         } finally {
             setLoading(false);
         }
-    }, [user, authLoading, projectId, router, isGuest, suppressRedirect, fromMarketplace]);
+    }, [userId, authLoading, projectId, router, isGuest, suppressRedirect, fromMarketplace]);
 
     useEffect(() => {
         loadProject();
