@@ -365,20 +365,30 @@ export function initializeDefaultSockets(block: Blockly.BlockSvg) {
  * One-time best-effort import of logic saved by the old hand-rolled block canvas
  * (an array of {id, type, instanceId, socketValues, parentId, childId, checkFrequency, position})
  * into a live Blockly workspace, so existing pieces keep working after switching to Blockly.
+ *
+ * A legacy block whose `id` isn't in PIECE_BLOCK_SCHEMA (e.g. a type later renamed or
+ * removed, like the old 'charge'/'mode' effects) has no modern equivalent to recreate it
+ * as, so it's left out — but its id is collected and returned so the caller can warn the
+ * user that something was dropped, instead of it silently vanishing on the first autosave.
  */
 export function migrateLegacyLogicIntoWorkspace(
     ws: Blockly.WorkspaceSvg,
     legacyBlocks: any[],
     variableDefs: { id: string, name: string }[]
-) {
+): { droppedTypes: string[] } {
     ensurePresetVariables(ws);
     variableDefs.forEach(v => {
         if (v.name && !ws.getVariable(v.name)) ws.createVariable(v.name);
     });
 
+    const droppedTypes = new Set<string>();
     const created = new Map<string, Blockly.BlockSvg>();
     legacyBlocks.forEach(lb => {
-        if (!lb || !PIECE_BLOCK_SCHEMA[lb.id]) return;
+        if (!lb) return;
+        if (!PIECE_BLOCK_SCHEMA[lb.id]) {
+            droppedTypes.add(lb.id);
+            return;
+        }
         const block = ws.newBlock(lb.id) as Blockly.BlockSvg;
         block.initSvg();
         initializeDefaultSockets(block);
@@ -427,6 +437,8 @@ export function migrateLegacyLogicIntoWorkspace(
             }
         });
     });
+
+    return { droppedTypes: Array.from(droppedTypes) };
 }
 
 // Run registration immediately

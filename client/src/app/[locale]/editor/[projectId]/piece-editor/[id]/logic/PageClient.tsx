@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { toast } from 'sonner';
 import { useTranslations } from 'next-intl';
 import { useRouter } from '@/i18n/navigation';
 import { ChevronLeft, Save, X, Loader2 } from 'lucide-react';
@@ -204,7 +205,13 @@ export default function LogicPageClient({ id, projectId }: { id: string, project
             hasMigratedRef.current = true;
             ensurePresetVariables(ws);
             if (!piece?.logicBlocklyXml && Array.isArray(piece?.logic) && piece.logic.length > 0) {
-                migrateLegacyLogicIntoWorkspace(ws, piece.logic, piece.variables || []);
+                const { droppedTypes } = migrateLegacyLogicIntoWorkspace(ws, piece.logic, piece.variables || []);
+                if (droppedTypes.length > 0) {
+                    toast.error(
+                        `${droppedTypes.length} old logic block(s) could not be loaded (no longer supported): ${droppedTypes.join(', ')}. Saving now will permanently remove them.`,
+                        { duration: 15000 }
+                    );
+                }
             }
         }
 
