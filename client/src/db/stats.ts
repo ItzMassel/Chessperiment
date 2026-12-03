@@ -173,4 +173,5 @@ export async function deleteUserAccount(userId: string): Promise<void> {
 }
 
 export async function updateUserName(userId: string, newName: string): Promise<void> {
+  await db.update(users).set({ name: newName }).where(eq(users.id, userId));
 }
