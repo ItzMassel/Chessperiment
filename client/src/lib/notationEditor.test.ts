@@ -120,5 +120,39 @@ for (const text of ["run(1,1)n", "run(1,0)n;run(-1,0)n;run(0,1)n", "sym(jump(2,1
   test(`round trip ${text}`, "moves" in parsed ? formatMoves(parsed.moves) : parsed, text);
 }
 
+
+// --- bounce, wrap and variable counts -----------------------------------------------
+test("bounce wraps a move", typeKeys(["bounce", "run", 1, 1, "n"]).value, "bounce(run(1,1)n");
+test("modifiers can be combined", typeKeys(["sym", "bounce", "run", 1, 1, "n", ";"]).value, "sym(bounce(run(1,1)n));");
+test("the same modifier twice is rejected", typeKeys(["bounce", "bounce"]).error, "modifierTwice");
+test("bounce in the middle of a move is rejected", typeKeys(["run", "bounce"]).error, "modifierAtStart");
+test("wrap starts the next move after a finished one", typeKeys(["run", 1, 1, "wrap"]).value, "run(1,1);wrap(");
+test("a digit is refused after a variable count", applyKey("run(1,0)1+reach", 15, 15, 3), { error: "countDone" });
+test("del removes bounce( as one part", deleteToken("bounce(run(1,1)n)", 7, 7), { value: "run(1,1)n)", caret: 0 });
+
+test("parse: bounce", parseNotation("bounce(run(1,1)n)"), { moves: [{ kind: "run", x: 1, y: 1, count: "n", bounce: true }] });
+test("parse: wrap and sym in any order", parseNotation("wrap(sym(jump(2,1)))"), {
+  moves: [{ kind: "jump", x: 2, y: 1, modifier: "sym", wrap: true }],
+});
+test("parse: a count from a variable", parseNotation("run(1,0)1+reach"), {
+  moves: [{ kind: "run", x: 1, y: 0, count: { base: 1, variable: "reach" } }],
+});
+test("parse: a count that is only a variable", parseNotation("run(1,0)reach"), {
+  moves: [{ kind: "run", x: 1, y: 0, count: { base: 0, variable: "reach" } }],
+});
+test("parse: a variable that starts with n is not the unlimited count", parseNotation("run(1,0)nitro"), {
+  moves: [{ kind: "run", x: 1, y: 0, count: { base: 0, variable: "nitro" } }],
+});
+test("parse: the same modifier twice is a syntax error", parseNotation("bounce(bounce(run(1,0)))"), {
+  error: "syntax", segment: "bounce(bounce(run(1,0)))",
+});
+test("parse: too many closing parentheses are a syntax error", parseNotation("run(1,0)n)"), { error: "syntax", segment: "run(1,0)n)" });
+test("parse: modifier left open is fine", parseNotation("bounce(run(1,0)n"), { moves: [{ kind: "run", x: 1, y: 0, count: "n", bounce: true }] });
+{
+  const text = "sym(bounce(run(1,1)n));sym(wrap(jump(2,1)));run(1,0)1+reach;run(0,1)reach;run(0,-1)3";
+  const parsed = parseNotation(text);
+  test("format(parse(text)) gives the text back", "moves" in parsed ? formatMoves(parsed.moves) : "error", text);
+}
+
 console.log(failed === 0 ? "\nALL PASS" : `\n${failed} FAILED`);
 process.exit(failed === 0 ? 0 : 1);

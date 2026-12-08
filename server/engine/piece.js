@@ -149,7 +149,7 @@ export class CustomPiece extends Piece {
             return false;
         const [fromX, fromY] = toCoords(from);
         const [toX, toY] = toCoords(to);
-        return getLegalMoves(this.toVectorBoard(board), { x: fromX, y: fromY }, this.color, this.vectorMoves)
+        return getLegalMoves(this.toVectorBoard(board), { x: fromX, y: fromY }, this.color, this.vectorMoves, this.variables)
             .some(square => square.x === toX && square.y === toY);
     }
     /** Evaluates the old condition-based rules (pieces saved before the vector notation). */

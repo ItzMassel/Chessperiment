@@ -178,5 +178,97 @@ test(
   test("the saved moves are never modified", JSON.stringify(saved), before);
 }
 
+
+// --- bounce -----------------------------------------------------------------
+const BISHOP_BOUNCE: Move[] = [{ kind: "run", modifier: "sym", x: 1, y: 1, count: "n", bounce: true }];
+test(
+  "bounce: path of a diagonal that hits the right wall",
+  getLegalMoves(makeBoard(4, 4), { x: 1, y: 0 }, "white", [{ kind: "run", x: 1, y: 1, count: 4, bounce: true }])
+    .map(keyOf).join(" "),
+  "2,1 3,2 2,3 1,2",
+);
+test(
+  "bounce: a corner reflects both directions",
+  getLegalMoves(makeBoard(4, 4), { x: 2, y: 2 }, "white", [{ kind: "run", x: 1, y: 1, count: 3, bounce: true }])
+    .map(keyOf).join(" "),
+  // (3,3), back over the start square (2,2) without listing it, then (1,1)
+  "3,3 1,1",
+);
+squaresTest(
+  "without bounce the same diagonal stops at the wall",
+  getLegalMoves(makeBoard(4, 4), { x: 1, y: 0 }, "white", [{ kind: "run", x: 1, y: 1, count: "n" }]),
+  [{ x: 2, y: 1 }, { x: 3, y: 2 }],
+);
+test(
+  "bounce: a rebound stops in front of a friendly piece",
+  getLegalMoves(makeBoard(4, 4, [{ x: 2, y: 3, color: "white" }]), { x: 1, y: 0 }, "white", [{ kind: "run", x: 1, y: 1, count: "n", bounce: true }])
+    .map(keyOf).join(" "),
+  "2,1 3,2",
+);
+test(
+  "bounce: a rebound can capture",
+  getLegalMoves(makeBoard(4, 4, [{ x: 2, y: 3, color: "black" }]), { x: 1, y: 0 }, "white", [{ kind: "run", x: 1, y: 1, count: "n", bounce: true }])
+    .map(keyOf).join(" "),
+  "2,1 3,2 2,3",
+);
+test(
+  "bounce with an unlimited count ends instead of looping forever",
+  String(getLegalMoves(makeBoard(8, 8), { x: 3, y: 3 }, "white", BISHOP_BOUNCE).length > 0),
+  "true",
+);
+test(
+  "a bouncing walk never lists its own start square",
+  String(getLegalMoves(makeBoard(8, 8), { x: 0, y: 0 }, "white", BISHOP_BOUNCE).some(c => c.x === 0 && c.y === 0)),
+  "false",
+);
+test(
+  "a bouncing horizontal run turns around at the wall",
+  getLegalMoves(makeBoard(4, 1), { x: 2, y: 0 }, "white", [{ kind: "run", x: 1, y: 0, count: 3, bounce: true }]).map(keyOf).join(" "),
+  // (3,0), back over the start square (2,0) without listing it, then (1,0)
+  "3,0 1,0",
+);
+
+// --- wrap -------------------------------------------------------------------
+{
+  const knight: Move[] = expandMoves([{ kind: "jump", modifier: "sym", x: 2, y: 1, wrap: true }]);
+  squaresTest(
+    "a wrapping knight on a1 reaches b3, h3, c2 and g2",
+    getLegalMoves(makeBoard(8, 8), { x: 0, y: 0 }, "white", knight),
+    [{ x: 1, y: 2 }, { x: 7, y: 2 }, { x: 2, y: 1 }, { x: 6, y: 1 }],
+  );
+  squaresTest(
+    "a wrapping knight still cannot leave through the top or bottom",
+    getLegalMoves(makeBoard(8, 8), { x: 0, y: 7 }, "white", knight),
+    [{ x: 1, y: 5 }, { x: 7, y: 5 }, { x: 2, y: 6 }, { x: 6, y: 6 }],
+  );
+  test(
+    "a wrap move keeps its flag through sym",
+    String(knight.every(m => m.wrap === true)),
+    "true",
+  );
+}
+test(
+  "a wrapping run goes around the board and stops at the first piece",
+  getLegalMoves(makeBoard(5, 1, [{ x: 3, y: 0, color: "black" }]), { x: 1, y: 0 }, "white", [{ kind: "run", x: -1, y: 0, count: "n", wrap: true }])
+    .map(keyOf).join(" "),
+  "0,0 4,0 3,0",
+);
+
+// --- count from a variable ------------------------------------------------------
+{
+  const reach: Move[] = [{ kind: "run", x: 1, y: 0, count: { base: 1, variable: "reach" } }];
+  const walk = (vars?: Record<string, unknown>) =>
+    getLegalMoves(makeBoard(8, 1), { x: 0, y: 0 }, "white", reach, vars).map(keyOf).join(" ");
+  test("a variable count is the base when the variable was never set", walk(), "1,0");
+  test("a variable count adds the variable to the base", walk({ reach: 2 }), "1,0 2,0 3,0");
+  test("a variable count ignores a text value", walk({ reach: "abc" }), "1,0");
+  test("a negative variable cannot take the count below 0", walk({ reach: -5 }), "");
+  test(
+    "a count without a base is just the variable",
+    getLegalMoves(makeBoard(8, 1), { x: 0, y: 0 }, "white", [{ kind: "run", x: 1, y: 0, count: { base: 0, variable: "r" } }], { r: 2 }).map(keyOf).join(" "),
+    "1,0 2,0",
+  );
+}
+
 console.log(failed === 0 ? "\nALL PASS" : `\n${failed} FAILED`);
 process.exit(failed === 0 ? 0 : 1);
