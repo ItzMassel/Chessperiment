@@ -7,6 +7,8 @@ import { SquareGrid } from '../lib/grid/SquareGrid';
 import { HexGrid } from '../lib/grid/HexGrid';
 import { SquareLogicRunner, SquareLogic } from './logic/SquareLogicRunner';
 import { BoardTopology } from './topology';
+import { EffectExecutor } from './effects';
+import { LogicRunner } from './logic/LogicRunner';
 
 export class BoardClass {
     private stateManager: BoardStateManager;
@@ -239,7 +241,28 @@ export class BoardClass {
         }
     }
 
+    /** The last move ended on another square than the one it was played to (a piece slid on). */
+    retargetLastMove(to: Square) {
+        this.stateManager.retargetLastMove(to);
+    }
+
+    /**
+     * Plays a move. Logic triggered by the move queues effects (kill, transform, explode, slide...)
+     * on an executor that belongs to this one move; they are run in order while the move is
+     * played, so the board is always changed through them and never halfway.
+     */
     movePiece(from: Square, to: Square, promotion?: string, force: boolean = false): boolean {
+        const executor = new EffectExecutor();
+        const previous = LogicRunner.getEffectExecutor();
+        LogicRunner.setEffectExecutor(executor);
+        try {
+            return this.performMove(from, to, promotion, force, executor);
+        } finally {
+            LogicRunner.setEffectExecutor(previous);
+        }
+    }
+
+    private performMove(from: Square, to: Square, promotion: string | undefined, force: boolean, executor: EffectExecutor): boolean {
         const piece = this.getPiece(from);
         if (piece) {
             this.saveSnapshot(); // Save state before any potential logic execution or move
@@ -300,6 +323,7 @@ export class BoardClass {
                 }
 
                 (pieceToMove as any).executeLogic('on-move', moveContext, this);
+                executor.processPhase('on-move', this);
 
                 // Refresh reference in case of transformation
                 pieceToMove = this.getPiece(from) || pieceToMove;
@@ -372,6 +396,9 @@ export class BoardClass {
                 }
             }
 
+            // Effects queued by the capture triggers (an attacker that is killed, a piece that explodes...)
+            executor.processPhase('on-move', this);
+
             // NOW decide what to do based on prevention flags
             if (movePrevented || capturePrevented) {
                 // Check if the attacker was KILLED or removed during logic execution
@@ -436,15 +463,21 @@ export class BoardClass {
             this.stateManager.addMoveToHistory(from, to, pieceToMove.id);
             this._moveCastlingRook(from, to, pieceToMove, kingHadMoved);
 
+            // Effects that act on the piece once it has landed (a slide moves it on from `to`)
+            executor.processPhase('post-move', this);
+            // A piece that slid on, or fell off the board, is not on `to` any more
+            const landedOn = pieceToMove.position;
+            const stillOnBoard = this.getPiece(landedOn) === pieceToMove;
+
             // Execute Square Logic: on-step
             const squareCtx = {
                 piece: pieceToMove,
-                from, to,
+                from, to: landedOn,
                 movePrevented: false,
                 gameWon: false,
                 winner: null as string | null
             };
-            SquareLogicRunner.execute(to, 'on-step', squareCtx, this);
+            if (stillOnBoard) SquareLogicRunner.execute(landedOn, 'on-step', squareCtx, this);
             
             // Execute proximity logic for all squares that have it
             for (const s in this.squareLogic) {
@@ -467,6 +500,12 @@ export class BoardClass {
 
             // Threat Detection
             this.checkThreats();
+
+            // Whatever the turn triggers (on-turn-start, on-var...) queued runs now
+            executor.processPhase('on-move', this);
+            executor.processPhase('post-move', this);
+            executor.processPhase('end-of-turn', this);
+            executor.clear();
             
             return true;
         }

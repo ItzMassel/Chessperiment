@@ -4,7 +4,9 @@ import 'blockly/blocks'; // Registers core blocks: math_number, text, variables_
 // Variable names that every piece has built in. They aren't stored in the piece's
 // custom-variable list (that's only user-created ones), but they still need to exist
 // as workspace variables so FieldVariable / variables_get can reference them.
-export const PRESET_VARIABLES = ['x', 'y', 'answer'];
+// "ahead" is read-only: what is on the square beyond the one this piece moves to, in its
+// direction of travel ("empty", "friend", "enemy" or "edge"). Compare it in an if block.
+export const PRESET_VARIABLES = ['x', 'y', 'answer', 'ahead'];
 
 const PIECE_TYPE_OPTIONS = ['Any', 'Pawn', 'Knight', 'Bishop', 'Rook', 'Queen', 'King'];
 
@@ -87,6 +89,14 @@ export const PIECE_BLOCK_SCHEMA: Record<string, PieceBlockSchema> = {
             { id: 'varName', kind: 'variable' },
             { id: 'op', kind: 'select', options: ['+=', '-=', '='] },
             { id: 'value', kind: 'value-number', defaultValue: 0 }
+        ]
+    },
+    'move': {
+        isTrigger: false, hasNext: true,
+        sockets: [
+            { id: 'direction', kind: 'select', label: 'toward', options: ['Move direction', 'Reverse direction', 'Forward', 'Backward', 'Left', 'Right'] },
+            { id: 'distance', kind: 'value-number', label: 'by', defaultValue: 1 },
+            { id: 'edge', kind: 'select', label: 'squares, at the edge', options: ['Fall off the board', 'Stop at the edge'] }
         ]
     },
     'kill': {
