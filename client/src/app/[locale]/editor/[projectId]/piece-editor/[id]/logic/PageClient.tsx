@@ -66,24 +66,25 @@ export default function LogicPageClient({ id, projectId }: { id: string, project
 
     const [activeCategory, setActiveCategory] = useState<BlockCategory>('trigger');
     const [variables, setVariables] = useState<{ id: string, name: string }[]>([]);
-    const [isSaving, setIsSaving] = useState(false);
     const [mounted, setMounted] = useState(false);
     const [isCreatingVar, setIsCreatingVar] = useState(false);
     const [newVarName, setNewVarName] = useState('');
 
-    const isSavingRef = useRef(false);
+    const [saveState, setSaveState] = useState<'saved' | 'dirty' | 'saving' | 'error'>('saved');
+
     const lastSavedDataRef = useRef<string>('');
     const hasMigratedRef = useRef(false);
     const workspaceRef = useRef<Blockly.WorkspaceSvg | null>(null);
     const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-    const handleSaveRef = useRef<typeof handleSave | null>(null);
-    const pendingSaveDataRef = useRef<{ xml: string, logicJson: any[], variables: { id: string, name: string }[] } | null>(null);
+    // The newest state of the workspace. Every change overwrites it, and persist() always
+    // saves this one, so a save never writes an older snapshot than the one on screen.
+    const latestSnapshotRef = useRef<{ xml: string, logicJson: any[], varDefs: { id: string, name: string }[] } | null>(null);
+    const saveInFlightRef = useRef<Promise<boolean> | null>(null);
 
     const {
         project,
         loading: projectLoading,
-        saveProject,
-        isSaving: projectIsSaving
+        saveProject
     } = useProject(projectId || '');
 
     const piece = useMemo(() => {
@@ -132,46 +133,60 @@ export default function LogicPageClient({ id, projectId }: { id: string, project
             .map(v => ({ id: v.getId(), name: v.getName() }));
     }, []);
 
-    const handleSave = useCallback(async (xml: string, logicJson: any[], varDefs: { id: string, name: string }[]) => {
-        if (projectLoading || !project || !piece) return;
+    // Latest values for persist(), which must keep a stable identity: it is called from timers,
+    // from the unmount cleanup and from the Save button, and none of them may hold an old copy.
+    const pieceRef = useRef(piece);
+    pieceRef.current = piece;
+    const saveProjectRef = useRef(saveProject);
+    saveProjectRef.current = saveProject;
+    const projectReadyRef = useRef(false);
+    projectReadyRef.current = !projectLoading && !!project;
 
-        const currentData = JSON.stringify({ xml, logicJson, varDefs });
-        if (currentData === lastSavedDataRef.current) return;
-
-        // A save is already in flight: retry shortly instead of silently dropping this one.
-        if (isSavingRef.current) {
-            clearTimeout(saveTimerRef.current);
-            saveTimerRef.current = setTimeout(() => handleSaveRef.current?.(xml, logicJson, varDefs), 500);
-            return;
+    const persist = useCallback(async (): Promise<boolean> => {
+        // Never overlap two saves: wait for the running one, then save whatever is newest.
+        while (saveInFlightRef.current) {
+            await saveInFlightRef.current;
         }
 
-        isSavingRef.current = true;
-        setIsSaving(true);
-        try {
-            const updatedPieces = project.customPieces.map((p: CustomPiece) =>
-                (p.id === id || p.name === id)
-                    ? { ...p, logic: logicJson, variables: varDefs, logicBlocklyXml: xml }
-                    : p
-            );
+        const snapshot = latestSnapshotRef.current;
+        if (!snapshot) return true; // nothing was edited
+        if (!projectReadyRef.current) return false;
 
-            // saveProject reports failure by returning false rather than throwing.
-            const ok = await saveProject({ customPieces: updatedPieces });
-            if (ok) {
-                lastSavedDataRef.current = currentData;
-            } else {
-                console.error('Save failed: project was not saved');
+        const currentData = JSON.stringify(snapshot);
+        if (currentData === lastSavedDataRef.current) {
+            setSaveState('saved');
+            return true;
+        }
+
+        const run = (async () => {
+            setSaveState('saving');
+            try {
+                // Build the piece list from the project as it is right now, so a save that
+                // waited in line does not overwrite the changes the one before it stored.
+                const ok = await saveProjectRef.current(current => ({
+                    customPieces: current.customPieces.map((p: CustomPiece) =>
+                        (p.id === id || p.name === id)
+                            ? { ...p, logic: snapshot.logicJson, variables: snapshot.varDefs, logicBlocklyXml: snapshot.xml }
+                            : p
+                    )
+                }));
+                if (ok) lastSavedDataRef.current = currentData;
+                else console.error('Save failed: project was not saved');
+                return ok;
+            } catch (error) {
+                console.error('Save failed:', error);
+                return false;
             }
-        } catch (error) {
-            console.error('Save failed:', error);
-        } finally {
-            setIsSaving(false);
-            isSavingRef.current = false;
-        }
-    }, [project, projectLoading, piece, id, saveProject]);
+        })();
 
-    useEffect(() => {
-        handleSaveRef.current = handleSave;
-    }, [handleSave]);
+        saveInFlightRef.current = run;
+        const ok = await run;
+        saveInFlightRef.current = null;
+
+        // Edits that arrived while saving are picked up by the next debounce / flush.
+        setSaveState(ok ? (latestSnapshotRef.current && JSON.stringify(latestSnapshotRef.current) !== currentData ? 'dirty' : 'saved') : 'error');
+        return ok;
+    }, [id]);
 
     useEffect(() => {
         if (projectLoading || !piece) return;
@@ -182,18 +197,30 @@ export default function LogicPageClient({ id, projectId }: { id: string, project
         });
     }, [piece, projectLoading]);
 
-    // Flush any pending debounced save on unmount (navigating away right after an edit).
+    // Save what is pending when the page is left (route change, closing the tab, going to the
+    // piece editor through the sidebar) instead of only through the back arrow.
     useEffect(() => {
-        return () => {
-            if (saveTimerRef.current) {
-                clearTimeout(saveTimerRef.current);
-                if (pendingSaveDataRef.current) {
-                    const { xml, logicJson, variables: varDefs } = pendingSaveDataRef.current;
-                    handleSaveRef.current?.(xml, logicJson, varDefs);
-                }
-            }
+        const flushOnLeave = () => {
+            if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+            void persist();
         };
-    }, []);
+        const onVisibility = () => { if (document.visibilityState === 'hidden') flushOnLeave(); };
+        document.addEventListener('visibilitychange', onVisibility);
+        window.addEventListener('pagehide', flushOnLeave);
+        return () => {
+            document.removeEventListener('visibilitychange', onVisibility);
+            window.removeEventListener('pagehide', flushOnLeave);
+            flushOnLeave();
+        };
+    }, [persist]);
+
+    // Ask before leaving with edits that could not be saved.
+    useEffect(() => {
+        if (saveState === 'saved') return;
+        const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
+        window.addEventListener('beforeunload', warn);
+        return () => window.removeEventListener('beforeunload', warn);
+    }, [saveState]);
 
     const onWorkspaceChange = useCallback((workspace: Blockly.Workspace) => {
         const ws = workspace as Blockly.WorkspaceSvg;
@@ -202,8 +229,9 @@ export default function LogicPageClient({ id, projectId }: { id: string, project
         if (!hasMigratedRef.current) {
             hasMigratedRef.current = true;
             ensurePresetVariables(ws);
-            if (!piece?.logicBlocklyXml && Array.isArray(piece?.logic) && piece.logic.length > 0) {
-                migrateLegacyLogicIntoWorkspace(ws, piece.logic, piece.variables || []);
+            const p = pieceRef.current;
+            if (!p?.logicBlocklyXml && Array.isArray(p?.logic) && p.logic.length > 0) {
+                migrateLegacyLogicIntoWorkspace(ws, p.logic, p.variables || []);
             }
         }
 
@@ -212,23 +240,21 @@ export default function LogicPageClient({ id, projectId }: { id: string, project
         const varDefs = getCustomVariableDefs(workspace);
 
         setVariables(varDefs);
-        pendingSaveDataRef.current = { xml, logicJson, variables: varDefs };
+        const snapshot = { xml, logicJson, varDefs };
+        latestSnapshotRef.current = snapshot;
+        // Changes that leave the saved data as it is (opening the page, moving the view)
+        // are not edits.
+        if (JSON.stringify(snapshot) === lastSavedDataRef.current) return;
 
+        setSaveState(prev => (prev === 'saving' ? prev : 'dirty'));
         if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = setTimeout(() => {
-            handleSave(xml, logicJson, varDefs);
-        }, SAVE_DEBOUNCE_MS);
-    }, [piece, generateLogicJson, getCustomVariableDefs, handleSave]);
+        saveTimerRef.current = setTimeout(() => { void persist(); }, SAVE_DEBOUNCE_MS);
+    }, [generateLogicJson, getCustomVariableDefs, persist]);
 
     const flushSaveNow = useCallback(async () => {
         if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-        if (workspaceRef.current) {
-            const xml = Blockly.Xml.domToText(Blockly.Xml.workspaceToDom(workspaceRef.current));
-            const logicJson = generateLogicJson(workspaceRef.current);
-            const varDefs = getCustomVariableDefs(workspaceRef.current);
-            await handleSave(xml, logicJson, varDefs);
-        }
-    }, [generateLogicJson, getCustomVariableDefs, handleSave]);
+        return persist();
+    }, [persist]);
 
     const spawnBlock = useCallback((type: string, x?: number, y?: number): Blockly.BlockSvg | null => {
         if (!workspaceRef.current) return null;
@@ -407,7 +433,8 @@ export default function LogicPageClient({ id, projectId }: { id: string, project
                 <div className="w-[60px] border-r border-white/5 bg-[#161920] flex flex-col items-center py-6 gap-8 z-30 shadow-2xl relative">
                     <button
                         onClick={async () => {
-                            await flushSaveNow();
+                            const saved = await flushSaveNow();
+                            if (!saved && !window.confirm('Your changes could not be saved. Leave anyway?')) return;
                             projectId ? router.push(`/editor/${projectId}/piece-editor?pieceId=${id}`) : router.back();
                         }}
                         className="p-2 bg-white/5 rounded-xl hover:bg-white/10 transition-colors mb-4 text-white/50 hover:text-white"
@@ -432,13 +459,20 @@ export default function LogicPageClient({ id, projectId }: { id: string, project
 
                     <div className="mt-auto mb-4">
                         <button
-                            onClick={flushSaveNow}
-                            disabled={isSaving || projectIsSaving}
-                            className={`p-3 rounded-xl transition-all ${isSaving || projectIsSaving ? 'text-amber-500 bg-amber-500/10' : 'text-stone-500 hover:text-white hover:bg-white/5'}`}
-                            title="Save Logic"
+                            onClick={() => { void flushSaveNow(); }}
+                            disabled={saveState === 'saving'}
+                            className={`p-3 rounded-xl transition-all ${
+                                saveState === 'saving' ? 'text-amber-500 bg-amber-500/10'
+                                : saveState === 'error' ? 'text-red-400 bg-red-500/10 hover:bg-red-500/20'
+                                : saveState === 'dirty' ? 'text-amber-400 hover:bg-white/5'
+                                : 'text-stone-500 hover:text-white hover:bg-white/5'
+                            }`}
+                            title={saveState === 'error' ? 'Saving failed. Click to try again.' : 'Save Logic'}
                         >
-                            <Save size={20} className={isSaving || projectIsSaving ? 'animate-pulse' : ''} />
-                            <span className="text-[10px] block mt-1 font-bold text-center">SAVE</span>
+                            <Save size={20} className={saveState === 'saving' ? 'animate-pulse' : ''} />
+                            <span className="text-[10px] block mt-1 font-bold text-center">
+                                {saveState === 'saving' ? 'SAVING' : saveState === 'error' ? 'RETRY' : saveState === 'dirty' ? 'SAVE' : 'SAVED'}
+                            </span>
                         </button>
                     </div>
                 </div>
