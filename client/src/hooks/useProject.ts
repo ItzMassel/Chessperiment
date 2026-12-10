@@ -106,36 +106,58 @@ export function useProject(projectId: string, options: UseProjectOptions = {}) {
         return serialized;
     }, []);
 
-    const saveProject = useCallback(async (updates: Partial<Project>) => {
-        if (!projectRef.current || isSaving) return false;
+    // Saves run one after another. A save that is asked for while another one is still in
+    // flight waits for it instead of being dropped (it used to return false right away, so
+    // an edit made during a slow save was silently never stored).
+    const saveChainRef = useRef<Promise<unknown>>(Promise.resolve());
+    const pendingSavesRef = useRef(0);
 
-        setIsSaving(true);
-        try {
-            const updatedProject: Project = {
-                ...projectRef.current,
-                ...updates,
-                updatedAt: new Date()
-            };
+    /**
+     * Saves `updates` on top of the latest known project and resolves with whether it worked.
+     * Pass a function to build the updates from the project as it is when the save actually
+     * runs; that way a queued save does not overwrite what the saves before it changed.
+     */
+    const saveProject = useCallback((updates: Partial<Project> | ((current: Project) => Partial<Project>)): Promise<boolean> => {
+        const run = async (): Promise<boolean> => {
+            const current = projectRef.current;
+            if (!current) return false;
 
-            if (isGuest) {
-                LocalProjectStore.saveProject(updatedProject);
+            try {
+                const resolved = typeof updates === 'function' ? updates(current) : updates;
+                const updatedProject: Project = {
+                    ...current,
+                    ...resolved,
+                    updatedAt: new Date()
+                };
+
+                if (isGuest) {
+                    LocalProjectStore.saveProject(updatedProject);
+                } else if (user) {
+                    const result = await saveProjectAction(serializeForServer(updatedProject));
+                    if (!result.success) return false;
+                } else {
+                    return false;
+                }
+
+                // Keep the ref in step right away so the next queued save builds on this one.
+                projectRef.current = updatedProject;
                 setProject(updatedProject);
                 return true;
-            } else if (user) {
-                const result = await saveProjectAction(serializeForServer(updatedProject));
-                if (result.success) {
-                    setProject(updatedProject);
-                    return true;
-                }
+            } catch (error) {
+                console.error('Error saving project:', error);
+                return false;
             }
-            return false;
-        } catch (error) {
-            console.error('Error saving project:', error);
-            return false;
-        } finally {
-            setIsSaving(false);
-        }
-    }, [user, isGuest, isSaving, serializeForServer]);
+        };
+
+        pendingSavesRef.current++;
+        setIsSaving(true);
+        const result = saveChainRef.current.then(run, run);
+        saveChainRef.current = result;
+        return result.finally(() => {
+            pendingSavesRef.current--;
+            if (pendingSavesRef.current === 0) setIsSaving(false);
+        });
+    }, [user, isGuest, serializeForServer]);
 
     const saveBoard = useCallback(async (boardData: any) => {
         if (!projectRef.current) return false;
