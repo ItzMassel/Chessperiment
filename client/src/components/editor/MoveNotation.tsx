@@ -110,7 +110,7 @@ export default function MoveNotationPage({ moves: savedMoves, onUpdate }: { move
                             autoCapitalize="off"
                             autoCorrect="off"
                             inputMode="none"
-                            placeholder="run(1,0)n;sym(jump(2,1))"
+                            placeholder="run(1,0)n;sym(jump(2,1));bounce(run(1,1)n)"
                             onFocus={() => { hasCaret.current = true }}
                             onSelect={(e) => {
                                 const el = e.currentTarget
@@ -165,6 +165,8 @@ const tiles: Tile[] = [
   { id: "command-run", label: "run", variant: "command" },
   { id: "command-jump", label: "jump", variant: "command" },
   { id: "command-sym", label: "sym", variant: "command" },
+  { id: "command-bounce", label: "bounce", variant: "command" },
+  { id: "command-wrap", label: "wrap", variant: "command" },
   { id: "command-n", label: "n", variant: "command" },
   { id: "command-semicolon", label: ";", variant: "command" },
   { id: "command-del", label: "del", variant: "command" },
@@ -181,7 +183,7 @@ const variantClass = {
 
 export const Keyboard = ({ handlePressedButton }: { handlePressedButton: (label: string | number) => void }): JSX.Element => {
   const t = useTranslations("Editor.Piece.MoveNotation")
-  // run / jump / sym / n / ; are notation tokens and stay untranslated; del and enter are key captions.
+  // run / jump / sym / bounce / wrap / n / ; are notation tokens and stay untranslated; del and enter are key captions.
   const caption = (label: string | number) => (label === "del" || label === "enter" ? t(`keys.${label}`) : label)
   return (
     <div
