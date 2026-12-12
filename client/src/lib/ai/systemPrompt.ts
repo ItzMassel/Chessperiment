@@ -40,6 +40,7 @@ This is a Scratch-like visual block editor. Blocks chain together: Trigger → E
 **Effects (blue):**
 - cooldown(duration, unit: seconds | half-moves | full-moves)
 - transformation(target: piece type to become)
+- clone(piece: 'This piece' or a piece type, where: 'Where it came from' | 'Offset', right, forward: only for Offset, side: 'Same side' | 'Opponent') adds a new piece if the square is free
 - modVar(varName, op: += | -= | =, value)
 - prevent - prevents the current action
 

@@ -1,19 +1,20 @@
 import { Square } from './types';
 import type { BoardClass } from './board';
-import { Piece } from './piece';
+import { Piece, CustomPiece } from './piece';
 import { toCoords, toSquare } from './utils';
 
 /**
  * Effect phase - determines when effects execute during a turn.
+ * 'after-move' runs once everything that can still shift the moved piece is done.
  */
-export type EffectPhase = 'pre-move' | 'on-move' | 'post-move' | 'end-of-turn';
+export type EffectPhase = 'pre-move' | 'on-move' | 'post-move' | 'after-move' | 'end-of-turn';
 
 /**
  * Effect - represents a state mutation to be executed.
  * ALL game state changes must flow through the effect system.
  */
 export interface Effect {
-    type: 'transform' | 'remove' | 'spawn' | 'move' | 'slide' | 'setSquareState' | 'addSquareTag' | 'removeSquareTag' | 'cancelMove' | 'win' | 'explode';
+    type: 'transform' | 'remove' | 'spawn' | 'clone' | 'move' | 'slide' | 'setSquareState' | 'addSquareTag' | 'removeSquareTag' | 'cancelMove' | 'win' | 'explode';
     phase: EffectPhase;
     target: Square | string; // Square or piece ID
     params: Record<string, any>;
@@ -72,6 +73,10 @@ export class EffectExecutor {
             
             case 'spawn':
                 this.executeSpawn(effect, board);
+                break;
+            
+            case 'clone':
+                this.executeClone(effect, board);
                 break;
             
             case 'move':
@@ -162,6 +167,63 @@ export class EffectExecutor {
         if (piece) {
             board.setPiece(square, piece);
         }
+    }
+
+    /**
+     * Puts a new piece next to `source`, the piece whose logic asked for it: on `square`, or
+     * `offset` away from where `source` stands now. Nothing happens if that square is not free.
+     * A copy of the source keeps its variables but not its cooldown; another piece type starts
+     * fresh. Either way the new piece counts as already moved.
+     */
+    private executeClone(effect: Effect, board: BoardClass): void {
+        const { source, pieceType, sameSide, offset } = effect.params;
+        let square = effect.target as Square;
+
+        if (offset) {
+            if (board.gridType !== 'square') return;
+            // A transformation replaces the piece object, so look for where the piece is now.
+            // A captured piece is gone, and counts from where it stood.
+            const current = Object.values(board.getSquares())
+                .find(p => p && (p.id === source.id || p.id === `${source.id}_transformed`));
+            const origin: Square = (current || source).position;
+            const [x, y] = toCoords(origin);
+            const toX = x + offset.dx;
+            const toY = y + offset.dy;
+            if (toX < 0 || toY < 0 || toX >= board.width || toY >= board.height) return;
+            square = toSquare([toX, toY], !origin.includes(','));
+        }
+
+        if (!square || !board.isActive(square)) return;
+        if (board.getPiece(square) || board.getSharedPieces(square).length > 0) return;
+        if (board.getSquareState(square).disabled) return;
+
+        const color = sameSide ? source.color : (source.color === 'white' ? 'black' : 'white');
+        // Built from the move number and square, so replaying a move gives the same id
+        const id = `${source.id}_clone_${board.getHistory().length}_${square}`;
+
+        let piece: Piece | null;
+        if (pieceType === 'This piece') {
+            piece = source.clone() as Piece;
+            piece.id = id;
+            piece.color = color;
+            if (piece instanceof CustomPiece) {
+                const variables = { ...piece.variables };
+                delete variables.cooldown;
+                piece.variables = variables;
+                // The picture depends on the side
+                const definition = board.findPieceDefinition(piece.type) || board.findPieceDefinition(piece.name);
+                if (definition && color !== source.color) {
+                    piece.image = color === 'white' ? definition.imageWhite : definition.imageBlack;
+                }
+            }
+        } else {
+            piece = board.createPiece(id, pieceType, color, square);
+        }
+        if (!piece) return;
+
+        piece.position = square;
+        piece.hasMoved = true;
+        board.setPiece(square, piece);
     }
 
     private executeMove(effect: Effect, board: BoardClass): void {
@@ -355,6 +417,19 @@ export class EffectFactory {
             phase,
             target: square,
             params: { pieceType, color, pieceId }
+        };
+    }
+
+    /**
+     * Add a new piece for `source`: a copy of it ('This piece') or one of another type,
+     * on `square` or, with `offset`, that far from where `source` ends up.
+     */
+    static clone(source: Piece, pieceType: string, sameSide: boolean, square: Square, offset?: { dx: number, dy: number }, phase: EffectPhase = 'after-move'): Effect {
+        return {
+            type: 'clone',
+            phase,
+            target: square,
+            params: { source, pieceType, sameSide, offset }
         };
     }
 

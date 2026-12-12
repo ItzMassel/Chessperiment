@@ -373,6 +373,41 @@ export class LogicRunner {
                 break;
             }
 
+            case 'clone': {
+                // A king that copies itself would leave a second king that check ignores
+                if (piece.type.toLowerCase() === 'king') break;
+
+                let square = '';
+                let offset: { dx: number, dy: number } | undefined;
+                if (vals.where === 'Offset') {
+                    // Black's forward is towards rank 1; right is the board's right for both colours
+                    const forward = piece.color === 'black' ? -1 : 1;
+                    offset = {
+                        dx: Math.trunc(Number(vals.right) || 0),
+                        dy: Math.trunc(Number(vals.forward) || 0) * forward
+                    };
+                } else {
+                    // Only the piece that is moving has a square it came from (the victim of a
+                    // capture sees the attacker's)
+                    const isMover = !context.attacker || context.attacker.id === piece.id;
+                    if (!isMover || typeof context.from !== 'string') break;
+                    square = context.from;
+                }
+
+                const effect = EffectFactory.clone(
+                    piece, vals.piece || 'This piece', vals.side !== 'Opponent', square, offset
+                );
+                if (this.effectExecutor) {
+                    this.effectExecutor.enqueue(effect);
+                } else {
+                    // Not in the middle of a move (e.g. after "ask user"): do it right away
+                    const now = new EffectExecutor();
+                    now.enqueue(effect);
+                    now.processPhase('after-move', board);
+                }
+                break;
+            }
+
             case 'tell-user':
                 board.triggerEffect('tell-user', piece.position, { message: vals.message || '' });
                 break;
