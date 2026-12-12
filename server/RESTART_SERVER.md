@@ -15,8 +15,11 @@ Find your running server terminal and press `Ctrl+C` to stop it.
 Run this command in the `server` folder:
 
 ```bash
-node new_server.js
+npm start
 ```
+
+`npm start` builds the game engine from `client/src/engine` first. If you start the server any
+other way (`node new_server.js`, `pm2 restart`), run `npm run build` before it.
 
 ### Step 3: Verify It's Working
 
@@ -71,4 +74,4 @@ Server running on port 3002
 
 🎉 **FIXED!** Your server is ready to run without memory crashes.
 
-Just restart it with `node new_server.js` and you're good to go!
+Just restart it with `npm start` and you're good to go!

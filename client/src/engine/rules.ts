@@ -186,11 +186,15 @@ export class ValidatorClass {
             }
         }
 
-        if (this._isCastling(from, to)) {
+        const castling = this._isCastling(from, to);
+        // A king whose logic moves it on (a slide) can end up somewhere else than the square it
+        // castled to, so that case goes through the same simulated move as every other move below.
+        const movesOn = piece instanceof CustomPiece && piece.logic.length > 0;
+        if (castling && !movesOn) {
             return true;
         }
 
-        if (!this._pieceMove(from, to) && !this._isEnPassant(from, to)) {
+        if (!castling && !this._pieceMove(from, to) && !this._isEnPassant(from, to)) {
             return false;
         }
 
@@ -204,8 +208,9 @@ export class ValidatorClass {
 
         const kingSquare = this.findKing(piece.color, tempBoard);
         if (!kingSquare) {
-            // If No King exists, we don't enforce King safety (allows pieces to move in testing or King-less variants)
-            return true;
+            // If No King exists, we don't enforce King safety (allows pieces to move in testing or King-less variants).
+            // But a king that was there and is gone after the move (slid off the board, exploded) is a lost king.
+            return !this.findKing(piece.color, this.board);
         }
 
         const attackerColor = piece.color === 'white' ? 'black' : 'white';
