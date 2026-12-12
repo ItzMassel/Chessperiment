@@ -1,7 +1,7 @@
 import PageClient from './PageClient';
 import { getTranslations } from 'next-intl/server';
 import { getMarketplaceItem } from '@/lib/marketplace-data';
-import { socialMetadata, OG_IMAGES } from '@/lib/seo';
+import { socialMetadata, ogImage } from '@/lib/seo';
 
 interface PageProps {
     params: Promise<{
@@ -25,7 +25,7 @@ export async function generateMetadata({ params, searchParams }: PageProps) {
         ? t(roomId ? 'inviteItemTitle' : 'playItemTitle', { name: item.title })
         : t(roomId ? 'inviteTitle' : 'playTitle');
     const description = t(roomId ? 'inviteDescription' : 'playDescription');
-    const image = item ? `/${locale}/marketplace/${encodeURIComponent(item.id)}/opengraph-image` : OG_IMAGES.game;
+    const image = item ? `/${locale}/marketplace/${encodeURIComponent(item.id)}/opengraph-image` : ogImage('game', locale);
 
     return {
         title,

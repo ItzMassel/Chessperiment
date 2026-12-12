@@ -1,4 +1,4 @@
-import { socialMetadata, OG_IMAGES } from '@/lib/seo';
+import { socialMetadata, ogImage } from '@/lib/seo';
 import AnalyzePageClient from "./PageClient";
 import { getTranslations } from 'next-intl/server';
 import { SEOFooter } from "@/components/SEOFooter";
@@ -21,7 +21,7 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
             path: '/features/analyze',
             title: t('title'),
             description: t('description'),
-            image: OG_IMAGES.home,
+            image: ogImage('home', locale),
         }),
     };
 }

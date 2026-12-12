@@ -2,11 +2,9 @@ import type { Metadata } from 'next';
 
 export const SITE_URL = 'https://chessperiment.app';
 
-export const OG_IMAGES = {
-    home: '/images/seo/og-home.png',
-    editor: '/images/seo/og-editor.png',
-    game: '/images/seo/og-game.png',
-} as const;
+/** Static preview images, drawn by scripts/generate-og-images.mjs. */
+export const ogImage = (name: 'home' | 'editor' | 'game', locale: string) =>
+    `/images/seo/${name}-${locale === 'de' ? 'de' : 'en'}.png`;
 
 interface SocialOptions {
     locale: string;
@@ -19,17 +17,14 @@ interface SocialOptions {
     description: string;
     /** Leave unset when the route has its own opengraph-image file. */
     image?: string;
-    /** Only needed when X should show a different image than the other platforms. */
-    twitterImage?: string;
 }
 
 /**
  * Next.js replaces (does not merge) `openGraph` and `twitter` objects from parent
  * layouts, so every page that sets them has to provide the complete object.
  */
-export function socialMetadata({ locale, path, title, description, image, twitterImage }: SocialOptions): Pick<Metadata, 'openGraph' | 'twitter'> {
+export function socialMetadata({ locale, path, title, description, image }: SocialOptions): Pick<Metadata, 'openGraph' | 'twitter'> {
     const images = image ? [{ url: image, width: 1200, height: 630, alt: title }] : undefined;
-    const xImage = twitterImage ?? image;
 
     return {
         openGraph: {
@@ -46,7 +41,7 @@ export function socialMetadata({ locale, path, title, description, image, twitte
             card: 'summary_large_image',
             title,
             description,
-            ...(xImage && { images: [{ url: xImage, alt: title }] }),
+            ...(image && { images: [{ url: image, alt: title }] }),
         },
     };
 }

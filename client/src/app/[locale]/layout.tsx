@@ -17,6 +17,7 @@ import { ReferralSurvey } from "@/components/ReferralSurvey";
 import { WarningSplashModal } from "@/components/WarningSplashModal";
 import Script from "next/script";
 import { AuthProvider } from "@/context/AuthContext";
+import { ogImage } from "@/lib/seo";
 
 
 export function generateStaticParams() {
@@ -77,7 +78,7 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
       siteName: "Chessperiment",
       images: [
         {
-          url: "/images/seo/og-home.png",
+          url: ogImage("home", locale),
           width: 1200,
           height: 630,
           alt: "Chessperiment - Custom Chess Platform",
@@ -87,7 +88,7 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
     },
     twitter: {
       card: "summary_large_image",
-      images: ["/images/seo/og-home.png"],
+      images: [ogImage("home", locale)],
     },
     // Note: individual pages should override canonical with their full URL.
     // This layout-level fallback points to the locale root.

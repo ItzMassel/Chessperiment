@@ -1,4 +1,4 @@
-import { socialMetadata, OG_IMAGES } from '@/lib/seo';
+import { socialMetadata, ogImage } from '@/lib/seo';
 import Btn from "./Buttons"
 import { getTranslations } from 'next-intl/server';
 import { HelpArticlesAll } from "@/components/help/HelpArticles";
@@ -26,8 +26,7 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
       path: '',
       title: t('title'),
       description: t('description'),
-      image: OG_IMAGES.home,
-      twitterImage: '/images/seo/twitter-image.png',
+      image: ogImage('home', locale),
     }),
   };
 }
@@ -90,7 +89,7 @@ export default async function Home({ params }: { params: Promise<{ locale: strin
           "Community Marketplace for sharing and downloading variants",
           "Free to use — no paywall"
         ],
-        "screenshot": `${siteUrl}/images/seo/og-home.png`
+        "screenshot": `${siteUrl}${ogImage('home', locale)}`
       }
     ]
   };

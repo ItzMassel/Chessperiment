@@ -1,4 +1,4 @@
-import { socialMetadata, OG_IMAGES } from '@/lib/seo';
+import { socialMetadata, ogImage } from '@/lib/seo';
 import type { Metadata } from 'next';
 import { getTranslations } from 'next-intl/server';
 import FeedbackClient from './FeedbackClient';
@@ -26,7 +26,7 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
             path: '/feedback',
             title: t('title'),
             description: t('description'),
-            image: OG_IMAGES.home,
+            image: ogImage('home', locale),
         }),
     };
 }

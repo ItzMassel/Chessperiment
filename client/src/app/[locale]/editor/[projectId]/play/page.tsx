@@ -1,6 +1,6 @@
 import PageClient from './PageClient';
 import { getTranslations } from 'next-intl/server';
-import { socialMetadata, OG_IMAGES } from '@/lib/seo';
+import { socialMetadata, ogImage } from '@/lib/seo';
 
 interface PageProps {
     params: Promise<{
@@ -21,7 +21,7 @@ export async function generateMetadata({ params, searchParams }: PageProps & { s
         robots: { index: false, follow: false },
         // Drops the layout's canonical (the home page), which would swallow the invite.
         alternates: {},
-        ...socialMetadata({ locale, title, description, image: OG_IMAGES.game }),
+        ...socialMetadata({ locale, title, description, image: ogImage('game', locale) }),
     };
 }
 

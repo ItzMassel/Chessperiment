@@ -1,4 +1,4 @@
-import { socialMetadata, OG_IMAGES } from '@/lib/seo';
+import { socialMetadata, ogImage } from '@/lib/seo';
 import { Link } from '@/i18n/navigation';
 import { getTranslations } from 'next-intl/server';
 import LobbyPage from "./LobbyPage"
@@ -23,7 +23,7 @@ export async function generateMetadata({ params, searchParams }: {
             path: room ? undefined : '/game',
             title: t('title'),
             description: t('description'),
-            image: OG_IMAGES.game,
+            image: ogImage('game', locale),
         }),
         alternates: room ? {} : {
             canonical: `https://chessperiment.app/${locale}/game`,

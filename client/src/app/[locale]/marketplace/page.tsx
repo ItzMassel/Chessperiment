@@ -1,4 +1,4 @@
-import { socialMetadata, OG_IMAGES } from '@/lib/seo';
+import { socialMetadata, ogImage } from '@/lib/seo';
 import { Link } from "@/i18n/navigation";
 import { useTranslations } from 'next-intl';
 import Image from 'next/image';
@@ -28,7 +28,7 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
             path: '/marketplace',
             title: t('title'),
             description: t('description'),
-            image: OG_IMAGES.home,
+            image: ogImage('home', locale),
         }),
     };
 }

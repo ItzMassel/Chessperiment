@@ -1,4 +1,4 @@
-import { socialMetadata, OG_IMAGES } from '@/lib/seo';
+import { socialMetadata, ogImage } from '@/lib/seo';
 import { getTranslations } from 'next-intl/server';
 import PageClient from './PageClient';
 
@@ -21,7 +21,7 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
             path: '/editor',
             title: t('title'),
             description: t('description'),
-            image: OG_IMAGES.editor,
+            image: ogImage('editor', locale),
         }),
     };
 }

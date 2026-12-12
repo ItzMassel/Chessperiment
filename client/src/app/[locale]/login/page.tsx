@@ -4,6 +4,7 @@ import type { Metadata } from "next";
 import { generateHreflangs } from '@/lib/hreflang';
 import { getTranslations } from 'next-intl/server';
 import { auth } from "@/auth";
+import { ogImage } from '@/lib/seo';
 import { redirect } from "next/navigation";
 
 export async function generateMetadata({ params }: { params: Promise<{ locale: string }> }) {
@@ -26,14 +27,14 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
             description: t('description'),
             url: 'https://chessperiment.app/en/login',
             siteName: 'chessperiment',
-            images: ['/images/seo/og-home.png'],
+            images: [ogImage('home', locale)],
             type: 'website',
         },
         twitter: {
             card: 'summary_large_image',
             title: t('title'),
             description: t('description'),
-            images: ['/images/seo/og-home.png'],
+            images: [ogImage('home', locale)],
         },
         robots: {
             index: false,
