@@ -15,7 +15,7 @@ export const tutorialSteps: readonly StepDefinition[] = [
     id: "place-white",
     title: "Place White Pieces",
     description:
-      "Select a piece from the palette below, then click an active square to place it. Start by positioning your white army — try a classic setup or invent something entirely new.",
+      "Your board starts with the classic chess setup. Select a piece from the palette below, then click an empty square to add it to your white army.",
     placement: "top",
     type: "action",
     target: "[data-tutorial-target='piece-panel']",
@@ -34,7 +34,7 @@ export const tutorialSteps: readonly StepDefinition[] = [
     id: "place-black",
     title: "Place Black Pieces",
     description:
-      "Now place your black pieces. Symmetry is optional — asymmetrical setups lead to interesting games!",
+      "Now add a black piece on an empty square. Symmetry is optional — asymmetrical setups lead to interesting games!",
     placement: "top",
     type: "action",
     target: "[data-tutorial-target='piece-panel']",
