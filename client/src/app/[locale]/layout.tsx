@@ -17,6 +17,7 @@ import { ReferralSurvey } from "@/components/ReferralSurvey";
 import { WarningSplashModal } from "@/components/WarningSplashModal";
 import Script from "next/script";
 import { AuthProvider } from "@/context/AuthContext";
+import { ogImage } from "@/lib/seo";
 
 
 export function generateStaticParams() {
@@ -69,16 +70,15 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
     },
     // --- LLMS IMPLEMENTATION END ---
 
+    // Title, description and URL are left out on purpose: pages without their own
+    // social metadata then show their own title and description in previews.
     openGraph: {
       type: "website",
       locale: locale === "de" ? "de_DE" : "en_US",
-      url: localeUrl,
       siteName: "Chessperiment",
-      title: "Chessperiment | Custom Chess Logic Sandbox",
-      description: "Design custom chess pieces, create unique boards, and play chess variants with friends.",
       images: [
         {
-          url: "/images/seo/og-home.png",
+          url: ogImage("home", locale),
           width: 1200,
           height: 630,
           alt: "Chessperiment - Custom Chess Platform",
@@ -88,9 +88,7 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
     },
     twitter: {
       card: "summary_large_image",
-      title: "Chessperiment | Custom Chess Sandbox",
-      description: "Create your own chess world. Design pieces, boards and play online.",
-      images: ["/images/seo/twitter-image.png"],
+      images: [ogImage("home", locale)],
     },
     // Note: individual pages should override canonical with their full URL.
     // This layout-level fallback points to the locale root.
