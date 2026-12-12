@@ -42,7 +42,7 @@ client/          -- Next.js 16 frontend
     messages/    -- Translation files (en.json, de.json)
 server/          -- Express + Socket.IO backend
   new_server.js  -- Main server entry
-  engine/        -- Server-side chess engine (mirrors client)
+  engine-entry.js -- Bundles client/src/engine for the server (npm run build)
 ```
 
 ## Getting Started
@@ -72,8 +72,10 @@ This starts both servers in separate windows:
 - `npm run lint` — Run ESLint
 
 **Backend** (from `server/`):
-- `npm run dev` — Start with nodemon (auto-reload)
-- `npm start` — Start production server
+- `npm run dev` — Start with nodemon (auto-reload, also on engine changes)
+- `npm start` — Build the engine and start the production server
+- `npm run build` — Bundle `client/src/engine` into `build/engine.js`; run this before `node new_server.js`
+- `npm test` — Build, then play custom games against the server
 
 **Redis** (optional):
 ```
