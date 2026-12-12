@@ -1,6 +1,7 @@
 import NextAuth from "next-auth"
 import { DrizzleAdapter } from "@auth/drizzle-adapter"
 import bcrypt from "bcryptjs"
+import { eq } from "drizzle-orm"
 import { getDb } from "@/db"
 import { users, accounts, sessions, verificationTokens } from "@/db/schema"
 import { getUserByEmail, upsertMigratedUser } from "@/db/users"
@@ -24,6 +25,23 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         verificationTokensTable: verificationTokens,
     }) : undefined,
     ...authConfig,
+    callbacks: {
+        ...authConfig.callbacks,
+        async jwt(params) {
+            const token = await authConfig.callbacks.jwt(params);
+            // The name lives in the JWT from login time; refresh it from the DB so renames show up.
+            if (token.sub && process.env.SUPABASE_DB_URL) {
+                try {
+                    const [row] = await getDb().select({ name: users.name })
+                        .from(users).where(eq(users.id, token.sub)).limit(1);
+                    if (row?.name) token.name = row.name;
+                } catch (error) {
+                    console.error("Could not refresh user name for session:", error);
+                }
+            }
+            return token;
+        },
+    },
     providers: [
         ...(authConfig.providers || []),
         Credentials({

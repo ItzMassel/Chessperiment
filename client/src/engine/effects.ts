@@ -13,7 +13,7 @@ export type EffectPhase = 'pre-move' | 'on-move' | 'post-move' | 'end-of-turn';
  * ALL game state changes must flow through the effect system.
  */
 export interface Effect {
-    type: 'transform' | 'remove' | 'spawn' | 'move' | 'setSquareState' | 'addSquareTag' | 'removeSquareTag' | 'cancelMove' | 'win' | 'explode';
+    type: 'transform' | 'remove' | 'spawn' | 'move' | 'slide' | 'setSquareState' | 'addSquareTag' | 'removeSquareTag' | 'cancelMove' | 'win' | 'explode';
     phase: EffectPhase;
     target: Square | string; // Square or piece ID
     params: Record<string, any>;
@@ -78,6 +78,10 @@ export class EffectExecutor {
                 this.executeMove(effect, board);
                 break;
             
+            case 'slide':
+                this.executeSlide(effect, board);
+                break;
+
             case 'setSquareState':
                 this.executeSetSquareState(effect, board);
                 break;
@@ -108,13 +112,13 @@ export class EffectExecutor {
         const { target, params } = effect;
         const { newType, newColor } = params;
         
-        // Target can be square or piece ID
+        // Target can be a square ("a1" or "0,0") or a piece ID. Every square of the board has an
+        // entry in getSquares(), even an empty one, so that tells the two apart.
+        const squares = board.getSquares();
         let square: Square;
-        if (typeof target === 'string' && target.includes(',')) {
+        if (typeof target === 'string' && target in squares) {
             square = target as Square;
         } else {
-            // Find piece by ID
-            const squares = board.getSquares();
             const found = Object.entries(squares).find(([_, p]) => p?.id === target);
             if (!found) return;
             square = found[0] as Square;
@@ -170,6 +174,62 @@ export class EffectExecutor {
         board.setPiece(from as Square, null);
         piece.position = to as Square;
         piece.hasMoved = true;
+    }
+
+    /**
+     * Pushes the piece standing on `target` up to `distance` squares along (dx, dy), one square
+     * at a time. It stops in front of another piece or a disabled square and never captures.
+     * At the edge of the board it either stops too or, with edge "fall", slides off and is removed.
+     */
+    private executeSlide(effect: Effect, board: BoardClass): void {
+        const start = effect.target as Square;
+        const { dx, dy, distance, edge, pieceId } = effect.params;
+        const piece = board.getPiece(start);
+
+        // Only the piece that asked to slide moves (it may have been captured in the meantime)
+        if (!piece || (pieceId && piece.id !== pieceId)) return;
+        // Sliding follows straight lines of a square grid
+        if (board.gridType !== 'square') return;
+        const stepX = Number(dx) || 0;
+        const stepY = Number(dy) || 0;
+        if (stepX === 0 && stepY === 0) return;
+
+        const useAlgebraic = !start.includes(',');
+        let [x, y] = toCoords(start);
+        let landed = start;
+        let fell = false;
+
+        const steps = Math.max(0, Math.floor(Number(distance) || 0));
+        for (let i = 0; i < steps; i++) {
+            const nextX = x + stepX;
+            const nextY = y + stepY;
+            const inside = nextX >= 0 && nextY >= 0 && nextX < board.width && nextY < board.height
+                && board.isActive(toSquare([nextX, nextY], useAlgebraic));
+            if (!inside) {
+                fell = edge === 'fall';
+                break;
+            }
+
+            const next = toSquare([nextX, nextY], useAlgebraic);
+            if (board.getPiece(next) || board.getSharedPieces(next).length > 0) break;
+            if (board.getSquareState(next).disabled) break;
+
+            x = nextX;
+            y = nextY;
+            landed = next;
+        }
+
+        if (landed !== start) {
+            board.setPiece(start, null);
+            board.setPiece(landed, piece);
+            piece.position = landed;
+            board.retargetLastMove(landed);
+        }
+
+        if (fell) {
+            board.setPiece(landed, null);
+            board.triggerEffect('kill', landed);
+        }
     }
 
     private executeSetSquareState(effect: Effect, board: BoardClass): void {
@@ -307,6 +367,19 @@ export class EffectFactory {
             phase,
             target: from,
             params: { from, to }
+        };
+    }
+
+    /**
+     * Slide the piece standing on `square` along (dx, dy), up to `distance` squares.
+     * `edge` is "fall" (slides off the board and is removed) or "stop".
+     */
+    static slide(square: Square, dx: number, dy: number, distance: number, edge: 'fall' | 'stop' = 'stop', pieceId?: string, phase: EffectPhase = 'post-move'): Effect {
+        return {
+            type: 'slide',
+            phase,
+            target: square,
+            params: { dx, dy, distance, edge, pieceId }
         };
     }
 
