@@ -461,6 +461,7 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
                 activeProject.gridType || 'square',
                 normalizedSquareLogic
             );
+            newBoard.pieceDefinitions = customPieces;
 
             const newGame = new Game(newBoard);
             setGame(newGame);
@@ -828,6 +829,7 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
             activeProject.gridType || 'square',
             getNormalizedSquareLogic(activeProject)
         );
+        restoredBoard.pieceDefinitions = activeProject.customPieces || [];
 
         const restoredGame = new Game(restoredBoard);
         setGame(restoredGame);

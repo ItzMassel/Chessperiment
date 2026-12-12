@@ -263,6 +263,35 @@ export class LogicRunner {
                 context.winner = piece.color;
                 break;
 
+            case 'clone': {
+                // A king that copies itself would leave a second king that check ignores
+                if (piece.type.toLowerCase() === 'king') break;
+
+                let square = '';
+                let offset: { dx: number, dy: number } | undefined;
+                if (vals.where === 'Offset') {
+                    // Black's forward is towards rank 1; right is the board's right for both colours
+                    const forward = piece.color === 'black' ? -1 : 1;
+                    offset = {
+                        dx: Math.trunc(Number(vals.right) || 0),
+                        dy: Math.trunc(Number(vals.forward) || 0) * forward
+                    };
+                } else {
+                    // Only the piece that is moving has a square it came from (the victim of a
+                    // capture sees the attacker's)
+                    const isMover = !context.attacker || context.attacker.id === piece.id;
+                    if (!isMover || typeof context.from !== 'string') break;
+                    square = context.from;
+                }
+
+                // The board adds it once the move has finished
+                board.pendingClones.push({
+                    source: piece, pieceType: vals.piece || 'This piece',
+                    sameSide: vals.side !== 'Opponent', square, offset
+                });
+                break;
+            }
+
             case 'if': {
                 const result = this.evaluateComparison(vals.left, vals.op, vals.right);
                 const branchId = result ? block.thenChildId : block.elseChildId;

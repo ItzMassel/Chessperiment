@@ -9,6 +9,9 @@ export class BoardClass {
         this.effectListeners = [];
         this.squareLogic = {};
         this.snapshots = [];
+        // The project's custom pieces and the pieces logic has asked to add (clone block)
+        this.pieceDefinitions = [];
+        this.pendingClones = [];
         this.width = width;
         this.height = height;
         this.gridType = gridType;
@@ -97,6 +100,64 @@ export class BoardClass {
         }
         return allSquares;
     }
+    // The custom piece called `type` (by name or id), else by name in any letter case
+    findPieceDefinition(type) {
+        const lower = type.toLowerCase();
+        return this.pieceDefinitions.find(d => d.name === type || d.id === type)
+            || this.pieceDefinitions.find(d => d.name?.toLowerCase() === lower);
+    }
+
+    // A new piece of a standard type or of one of the project's custom pieces
+    createPiece(id, type, color, square) {
+        const definition = this.findPieceDefinition(type);
+        if (!definition) return Piece.createStandard(id, type, color, square);
+        const name = definition.name || type;
+        return Piece.create(id, name, color, square, definition.rules || definition.moves || [], definition.logic || [], name);
+    }
+
+    // Adds the pieces the clone block asked for, where the square is still free
+    runPendingClones() {
+        const clones = this.pendingClones;
+        this.pendingClones = [];
+        for (const { source, pieceType, sameSide, square: cameFrom, offset } of clones) {
+            let square = cameFrom;
+            if (offset) {
+                if (this.gridType !== 'square') continue;
+                // A transformation replaces the piece object, so look for where the piece is now.
+                // A captured piece is gone, and counts from where it stood.
+                const current = Object.values(this.getSquares()).find(p => p && p.id === source.id);
+                const origin = (current || source).position;
+                const [x, y] = toCoords(origin);
+                const toX = x + offset.dx;
+                const toY = y + offset.dy;
+                if (toX < 0 || toY < 0 || toX >= this.width || toY >= this.height) continue;
+                square = toSquare([toX, toY], !origin.includes(','));
+            }
+
+            if (!square || !this.isActive(square)) continue;
+            if (this.getPiece(square) || this.getSharedPieces(square).length > 0) continue;
+            if (this.getSquareState(square).disabled) continue;
+
+            const color = sameSide ? source.color : (source.color === 'white' ? 'black' : 'white');
+            const id = `${source.id}_clone_${this.getHistory().length}_${square}`;
+            let piece;
+            if (pieceType === 'This piece') {
+                // A copy keeps the variables, but not the cooldown
+                piece = source.clone();
+                piece.id = id;
+                piece.color = color;
+                if (piece.variables) delete piece.variables.cooldown;
+            } else {
+                piece = this.createPiece(id, pieceType, color, square);
+            }
+            if (!piece) continue;
+
+            piece.position = square;
+            piece.hasMoved = true;
+            this.stateManager.setPiece(square, piece);
+        }
+    }
+
     getPiece(square) {
         return this.stateManager.getPiece(square);
     }
@@ -183,6 +244,7 @@ export class BoardClass {
         const piece = this.getPiece(from);
         if (piece) {
             this.saveSnapshot();
+            this.pendingClones = [];
             let destinationPiece = this.getPiece(to);
             const sharedAtDest = this.getSharedPieces(to);
                 if (destinationPiece && destinationPiece.color === piece.color) {
@@ -314,6 +376,8 @@ export class BoardClass {
             pieceToMove.hasMoved = true;
             this.stateManager.addMoveToHistory(from, to, pieceToMove.id);
             this._moveCastlingRook(from, to, pieceToMove, kingHadMoved);
+            // New pieces appear now, so the square the piece came from is free again
+            this.runPendingClones();
             // Execute Square Logic: on-step
             const squareCtx = {
                 piece: pieceToMove,
@@ -341,6 +405,8 @@ export class BoardClass {
             }
             // Threat Detection
             this.checkThreats();
+            // Clones asked for by turn and threat triggers
+            this.runPendingClones();
             return true;
         }
         return false;
@@ -430,6 +496,7 @@ export class BoardClass {
     clone() {
         const clonedBoard = new BoardClass(undefined, undefined, this.width, this.height, this.gridType);
         clonedBoard.stateManager = this.stateManager.clone();
+        clonedBoard.pieceDefinitions = this.pieceDefinitions;
         return clonedBoard;
     }
     saveSnapshot() {

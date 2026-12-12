@@ -190,6 +190,7 @@ class Game {
         data.gridType || "square",
         Object.keys(normalizedSquareLogic).length > 0 ? normalizedSquareLogic : {}
       );
+      board.pieceDefinitions = customPieces;
 
       this.engine = board;
       this.gameEngine = new EngineGame(board);

@@ -10,6 +10,19 @@ import { BoardTopology } from './topology';
 import { EffectExecutor } from './effects';
 import { LogicRunner } from './logic/LogicRunner';
 
+/** A custom piece as the project stores it. */
+export interface PieceDefinition {
+    id?: string;
+    name?: string;
+    rules?: any;
+    moves?: any;
+    logic?: any;
+    pixelsWhite?: string[][];
+    pixelsBlack?: string[][];
+    imageWhite?: string;
+    imageBlack?: string;
+}
+
 export class BoardClass {
     private stateManager: BoardStateManager;
     public readonly width: number;
@@ -20,6 +33,8 @@ export class BoardClass {
     public squareLogic: Record<Square, SquareLogic> = {};
     private squareStates: Record<Square, SquareState> = {}; // Runtime square state
     public topology?: BoardTopology; // For serialization support
+    // The project's custom pieces, so that logic (clone) can put new ones on the board
+    public pieceDefinitions: PieceDefinition[] = [];
 
     constructor(initialPieces?: Record<Square, Piece | null>, activeSquares?: Square[], width: number = 8, height: number = 8, gridType: 'square' | 'hex' = 'square', squareLogic?: Record<Square, SquareLogic>) {
         this.width = width;
@@ -162,6 +177,28 @@ export class BoardClass {
             }
         }
         return allSquares;
+    }
+
+    /** The custom piece called `type` (by name or id), else by name in any letter case. */
+    findPieceDefinition(type: string): PieceDefinition | undefined {
+        const lower = type.toLowerCase();
+        return this.pieceDefinitions.find(d => d.name === type || d.id === type)
+            || this.pieceDefinitions.find(d => d.name?.toLowerCase() === lower);
+    }
+
+    /** A new piece of a standard type or of one of the project's custom pieces. */
+    createPiece(id: string, type: string, color: 'white' | 'black', square: Square): Piece | null {
+        const definition = this.findPieceDefinition(type);
+        if (!definition) return Piece.createStandard(id, type, color, square);
+
+        const name = definition.name || type;
+        const piece = Piece.create(id, name, color, square, definition.rules || definition.moves || [], definition.logic || [], name);
+        if (piece instanceof CustomPiece) {
+            piece.pixelsWhite = definition.pixelsWhite;
+            piece.pixelsBlack = definition.pixelsBlack;
+            piece.image = color === 'white' ? definition.imageWhite : definition.imageBlack;
+        }
+        return piece;
     }
 
     getPiece(square: Square): Piece | null {
@@ -465,6 +502,8 @@ export class BoardClass {
 
             // Effects that act on the piece once it has landed (a slide moves it on from `to`)
             executor.processPhase('post-move', this);
+            // New pieces appear now, so the square the piece came from is free again
+            executor.processPhase('after-move', this);
             // A piece that slid on, or fell off the board, is not on `to` any more
             const landedOn = pieceToMove.position;
             const stillOnBoard = this.getPiece(landedOn) === pieceToMove;
@@ -504,6 +543,7 @@ export class BoardClass {
             // Whatever the turn triggers (on-turn-start, on-var...) queued runs now
             executor.processPhase('on-move', this);
             executor.processPhase('post-move', this);
+            executor.processPhase('after-move', this);
             executor.processPhase('end-of-turn', this);
             executor.clear();
             
@@ -600,6 +640,7 @@ export class BoardClass {
     clone(): BoardClass {
         const clonedBoard = new BoardClass(undefined, undefined, this.width, this.height, this.gridType);
         clonedBoard.stateManager = this.stateManager.clone();
+        clonedBoard.pieceDefinitions = this.pieceDefinitions;
         return clonedBoard;
     }
 
