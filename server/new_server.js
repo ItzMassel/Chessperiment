@@ -1040,10 +1040,14 @@ io.on("connection", (socket) => {
             game.turn = game.turn === "w" ? "b" : "w";
           }
 
-          // Check for checkmate/stalemate on custom games
+          // Check for a custom win, checkmate or stalemate on custom games
           if (game.gameEngine) {
-            const engineStatus = game.gameEngine.getGameStatus();
-            if (engineStatus === "checkmate") {
+            const winner = game.gameEngine.getBoard().winner;
+            const engineStatus = winner ? "custom rule" : game.gameEngine.getGameStatus();
+            if (winner) {
+              game.status = "ended";
+              game.result = winner === "white" ? "w" : "b";
+            } else if (engineStatus === "checkmate") {
               game.status = "ended";
               const loser = game.gameEngine.getTurn();
               game.result = loser === "white" ? "b" : "w";

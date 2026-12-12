@@ -73,6 +73,9 @@ export class CustomPiece extends Piece {
     executeLogic(triggerType, context, board) {
         LogicRunner.execute(this, triggerType, context, board);
     }
+    executeLogicForSquare(triggerType, context, board) {
+        LogicRunner.executeForIntermediateSquare(this, triggerType, context, board);
+    }
     updateTurnState(board) {
         // Cooldown processing
         if (this.variables['cooldown'] && this.variables['cooldown'] > 0) {

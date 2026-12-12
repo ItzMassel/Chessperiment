@@ -1,7 +1,7 @@
 import { BoardClass } from '../board';
 import { Piece } from '../piece';
 import { toCoords, toSquare } from '../utils';
-import { EffectFactory, EffectExecutor } from '../effects';
+import { Effect, EffectFactory, EffectExecutor } from '../effects';
 
 interface LogicPiece extends Piece {
     logic: any[];
@@ -39,10 +39,25 @@ export class LogicRunner {
         this.pendingAsks.delete(askId);
 
         pending.piece.variables['answer'] = answer;
+        // The move that asked is long over, so an explosion now goes off right away.
+        pending.context.blasts = undefined;
 
         if (pending.childId) {
             this.runBlock(pending.piece, pending.childId, pending.context, pending.board);
         }
+    }
+
+    // Effects are applied right away, so the move that fired the trigger sees the result. Each
+    // gets its own executor, so nothing from a simulated board can leak into the real one.
+    private static applyNow(effect: Effect, board: BoardClass) {
+        const executor = new EffectExecutor();
+        executor.enqueue(effect);
+        executor.processPhase(effect.phase, board);
+    }
+
+    // What a trigger fired by another block needs to know about the move in progress.
+    private static followUpContext(context: any) {
+        return { attacker: context.attacker, blasts: context.blasts };
     }
 
     static execute(piece: LogicPiece, triggerType: string, context: any, board: BoardClass, effectExecutor?: EffectExecutor) {
@@ -253,32 +268,25 @@ export class LogicRunner {
         const vals = this.resolveSocketValues(piece, block.socketValues);
 
         switch (block.id) {
-            case 'kill':
-                const isAttackerTarget = vals.target === 'Attacker';
-                const targetPiece = isAttackerTarget ? context.attacker : piece;
-                
-                if (targetPiece && this.effectExecutor) {
-                    const tPos = targetPiece.position;
-                    
-                    // Enqueue remove effect instead of direct mutation
-                    this.effectExecutor.enqueue(EffectFactory.remove(tPos, 'on-move'));
+            case 'kill': {
+                const target = vals.target === 'Attacker' ? context.attacker : piece;
+                // A piece that already left the board must not take down whatever stands there now.
+                if (target && board.getPiece(target.position)?.id === target.id) {
+                    this.applyNow(EffectFactory.remove(target.position, 'on-move'), board);
 
-                    // If the piece itself or the active attacker is killed, enqueue cancelMove
-                    if (targetPiece.id === piece.id || (context.attacker && targetPiece.id === context.attacker.id)) {
+                    // Killing the moving piece cancels its move. A piece that kills itself
+                    // while being captured must not block the capture.
+                    const mover = context.attacker ?? piece;
+                    if (target.id === mover.id) {
                         context.movePrevented = true;
                     }
                 }
                 break;
+            }
 
             case 'transformation':
-                if (vals.target && this.effectExecutor) {
-                    // Enqueue transform effect instead of direct mutation
-                    this.effectExecutor.enqueue(EffectFactory.transform(
-                        piece.position,
-                        vals.target,
-                        'on-move',
-                        piece.color
-                    ));
+                if (vals.target) {
+                    this.applyNow(EffectFactory.transform(piece.id, vals.target, 'on-move', piece.color), board);
                 }
                 break;
 
@@ -294,11 +302,11 @@ export class LogicRunner {
                         piece.variables[vals.varName] = next;
                         
                         // Recursive check
-                        this.execute(piece, 'on-var', {}, board);
+                        this.execute(piece, 'on-var', this.followUpContext(context), board);
                     } else if (vals.op === '=') {
                         // Text assignment
                         piece.variables[vals.varName] = vals.value;
-                        this.execute(piece, 'on-var', {}, board);
+                        this.execute(piece, 'on-var', this.followUpContext(context), board);
                     }
                 }
                 break;
@@ -311,12 +319,18 @@ export class LogicRunner {
                 break;
 
             case 'explode':
-                if (vals.radius !== undefined && this.effectExecutor) {
-                    this.effectExecutor.enqueue(EffectFactory.explode(
-                        piece.position,
-                        Number(vals.radius),
-                        'on-move'
-                    ));
+                if (vals.radius !== undefined) {
+                    const radius = Number(vals.radius) || 0;
+                    if (context.blasts) {
+                        // Set off by a move: it goes off once the pieces have landed (see movePiece).
+                        context.blasts.push({
+                            radius,
+                            byMover: piece.id === (context.attacker ?? piece).id,
+                            square: context.intermediateSquare ? context.to : undefined
+                        });
+                    } else {
+                        this.applyNow(EffectFactory.explode(piece.position, radius, 'on-move'), board);
+                    }
                 }
                 break;
 
@@ -334,15 +348,8 @@ export class LogicRunner {
                 break;
 
             case 'win':
-                // Enqueue win effect
-                if (this.effectExecutor) {
-                    this.effectExecutor.enqueue(EffectFactory.win(
-                        piece.color as 'white' | 'black',
-                        'post-move'
-                    ));
-                }
-                context.gameWon = true;
-                context.winner = piece.color;
+                // Announced right away: a win can come from any trigger, not only from a move.
+                this.applyNow(EffectFactory.win(piece.color as 'white' | 'black', 'post-move'), board);
                 break;
 
             case 'tell-user':

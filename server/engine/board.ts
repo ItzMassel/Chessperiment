@@ -299,6 +299,10 @@ export class BoardClass {
                     }
                 }
 
+                // Logic may have transformed the attacker: carry the new piece along.
+                const transformed = this.getPiece(from);
+                if (transformed && transformed !== piece)
+                    pieceToMove = transformed;
                 if (destinationPiece && (destinationPiece as any).isCustom) {
                     (destinationPiece as any).executeLogic('on-is-captured', commonContext, this);
                     if (commonContext.prevented || commonContext.movePrevented || commonContext.capturePrevented) {

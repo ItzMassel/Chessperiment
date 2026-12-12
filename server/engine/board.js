@@ -25,6 +25,9 @@ export class BoardClass {
         this.effectListeners = this.effectListeners.filter(l => l !== fn);
     }
     triggerEffect(type, position) {
+        // The server reads this after a move to end the game. The first winner stands.
+        if (type === 'win')
+            this.winner = this.winner || (position === 'white_win' ? 'white' : 'black');
         this.effectListeners.forEach(fn => fn({ type, position }));
     }
     getGrid() {
@@ -202,47 +205,78 @@ export class BoardClass {
             let movePrevented = false;
             let capturePrevented = false;
             let preventAction = 'Jump Back';
+            // Explosions set off by this move. They go off once the pieces have landed, centred
+            // on where the exploding piece ends up (anything but the mover sits on `to`).
+            const blasts = [];
+            const detonate = () => {
+                for (const { radius, byMover, square } of blasts) {
+                    this.explode(square ?? (byMover ? pieceToMove.position : to), radius);
+                }
+            };
             const moveContext = {
                 from, to,
+                blasts,
                 capturedPiece: isCapture ? destinationPiece : null,
                 prevented: false,
                 movePrevented: false,
                 capturePrevented: false,
-                preventAction: 'Jump Back',
-                gameWon: false,
-                winner: null
+                preventAction: 'Jump Back'
             };
             if (pieceToMove && pieceToMove.isCustom) {
-                pieceToMove.executeLogic('on-move', moveContext, this);
-                pieceToMove = this.getPiece(from) || pieceToMove;
+                // Fire every-square triggers for each square the piece slides through
+                const fromC = toCoords(from);
+                const toC = toCoords(to);
+                const dxSlide = toC[0] - fromC[0];
+                const dySlide = toC[1] - fromC[1];
+                if (dxSlide !== 0 || dySlide !== 0) {
+                    const gcd = (a, b) => b === 0 ? a : gcd(b, a % b);
+                    const steps = gcd(Math.abs(dxSlide), Math.abs(dySlide));
+                    for (let s = 1; s < steps; s++) {
+                        const iSq = toSquare([fromC[0] + s * dxSlide / steps, fromC[1] + s * dySlide / steps], this.gridType === 'square');
+                        pieceToMove.executeLogicForSquare('on-move', { ...moveContext, to: iSq, intermediateSquare: true }, this);
+                    }
+                }
+                // A block on a passed square may already have killed the piece.
+                if (this.getPiece(from)) {
+                    pieceToMove.executeLogic('on-move', moveContext, this);
+                    const current = this.getPiece(from);
+                    if (current && current !== piece)
+                        pieceToMove = current;
+                }
                 if (moveContext.prevented || moveContext.movePrevented) {
                     movePrevented = true;
                     preventAction = moveContext.preventAction || 'Jump Back';
                 }
-                if (moveContext.gameWon) {
-                    this.triggerEffect('win', moveContext.winner === 'white' ? 'white_win' : 'black_win');
-                }
             }
             let commonContext = null;
-            if (!movePrevented && isCapture) {
+            if (!movePrevented && isCapture && this.getPiece(from)) {
                 commonContext = {
+                    blasts,
                     attacker: pieceToMove,
                     capturedPiece: destinationPiece,
                     from, to,
                     prevented: false,
                     movePrevented: false,
                     capturePrevented: false,
-                    preventAction: 'Jump Back',
-                    gameWon: false,
-                    winner: null
+                    preventAction: 'Jump Back'
                 };
                 if (pieceToMove.isCustom) {
+                    // Fire on-captured on the attacker (when this piece captures another)
+                    pieceToMove.executeLogic('on-captured', commonContext, this);
+                    if (commonContext.prevented || commonContext.movePrevented || commonContext.capturePrevented) {
+                        movePrevented = true;
+                        preventAction = commonContext.preventAction || 'Jump Back';
+                    }
                     pieceToMove.executeLogic('on-is-captured', commonContext, this);
                     if (commonContext.prevented || commonContext.movePrevented || commonContext.capturePrevented) {
                         movePrevented = true;
                         preventAction = commonContext.preventAction || 'Jump Back';
                     }
                 }
+                // Logic may have transformed the attacker: carry the new piece along.
+                const transformed = this.getPiece(from);
+                if (transformed && transformed !== piece)
+                    pieceToMove = transformed;
                 if (destinationPiece && destinationPiece.isCustom) {
                     destinationPiece.executeLogic('on-is-captured', commonContext, this);
                     if (commonContext.prevented || commonContext.movePrevented || commonContext.capturePrevented) {
@@ -259,16 +293,18 @@ export class BoardClass {
                         }
                     }
                 }
-                if (commonContext.gameWon) {
-                    this.triggerEffect('win', commonContext.winner === 'white' ? 'white_win' : 'black_win');
-                }
+            }
+            // Logic killed the moving piece (or changed it while blocking the move): the move is spent.
+            const killed = !this.getPiece(from);
+            if (killed || ((movePrevented || capturePrevented) && this.getPiece(from) !== pieceToMove)) {
+                if (killed)
+                    this._leaveSquare(from, pieceToMove);
+                this.stateManager.addMoveToHistory(from, to, pieceToMove.id);
+                detonate();
+                return true;
             }
             // NOW decide what to do based on prevention flags
             if (movePrevented || capturePrevented) {
-                if (this.getPiece(from) !== pieceToMove) {
-                    this.stateManager.addMoveToHistory(from, to, pieceToMove.id);
-                    return true;
-                }
                 if (preventAction === 'Nearest Square' && isCapture) {
                     const nearest = this.findNearestEmptySquare(to);
                     if (nearest) {
@@ -277,6 +313,7 @@ export class BoardClass {
                         pieceToMove.position = nearest;
                         pieceToMove.hasMoved = true;
                         this.stateManager.addMoveToHistory(from, nearest, pieceToMove.id);
+                        detonate();
                         return true;
                     }
                 }
@@ -291,6 +328,7 @@ export class BoardClass {
                     pieceToMove.hasMoved = true;
                     this.stateManager.addMoveToHistory(from, to, pieceToMove.id);
                     this.triggerEffect('share-square', to);
+                    detonate();
                     return true;
                 }
                 console.warn(`[Engine] Move rejected by logic: ${from} -> ${to} (preventAction: ${preventAction})`);
@@ -330,12 +368,14 @@ export class BoardClass {
             if (squareCtx.gameWon) {
                 this.triggerEffect('win', squareCtx.winner === 'white' ? 'white_win' : 'black_win');
             }
+            detonate();
             // Turn Lifecycle: Update all custom pieces for the player whose turn it is now
             const currentTurn = this.stateManager.turn;
             const allSquares = this.getSquares();
             for (const s in allSquares) {
                 const p = allSquares[s];
-                if (p && p.isCustom && p.color === currentTurn) {
+                // Skip pieces that an earlier one in this loop has blown up or replaced.
+                if (p && p.isCustom && p.color === currentTurn && this.getPiece(s) === p) {
                     p.updateTurnState(this);
                 }
             }
@@ -406,7 +446,9 @@ export class BoardClass {
                 // Find potential attackers
                 for (const attackerPos in squares) {
                     const attacker = squares[attackerPos];
-                    if (attacker && attacker.color === opponentColor) {
+                    if (this.getPiece(s) !== piece)
+                        break; // its own logic removed it
+                    if (attacker && attacker.color === opponentColor && this.getPiece(attackerPos) === attacker) {
                         if (attacker.canAttack(s, this)) {
                             piece.executeLogic('on-threat', { attacker, square: s }, this);
                         }
@@ -417,6 +459,26 @@ export class BoardClass {
     }
     setPiece(square, piece) {
         this.stateManager.setPiece(square, piece);
+    }
+    // Remove everything on a square, including pieces sharing it.
+    clearSquare(square) {
+        this.stateManager.setPiece(square, null);
+        this.stateManager.clearSharedPieces(square);
+    }
+    explode(square, radius) {
+        const [col, row] = toCoords(square);
+        const useAlgebraic = !square.includes(',');
+        const squares = this.getSquares();
+        for (let x = col - radius; x <= col + radius; x++) {
+            for (let y = row - radius; y <= row + radius; y++) {
+                const sq = toSquare([x, y], useAlgebraic);
+                // Without a custom board shape every name counts as active, so also check it exists.
+                if (sq in squares && this.isActive(sq)) {
+                    this.clearSquare(sq);
+                    this.triggerEffect('kill', sq);
+                }
+            }
+        }
     }
     getSquares() {
         return this.stateManager.getSquares();

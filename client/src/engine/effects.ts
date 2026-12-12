@@ -108,37 +108,34 @@ export class EffectExecutor {
         const { target, params } = effect;
         const { newType, newColor } = params;
         
-        // Target can be square or piece ID
-        let square: Square;
-        if (typeof target === 'string' && target.includes(',')) {
-            square = target as Square;
-        } else {
-            // Find piece by ID
-            const squares = board.getSquares();
-            const found = Object.entries(squares).find(([_, p]) => p?.id === target);
-            if (!found) return;
-            square = found[0] as Square;
-        }
-        
+        // Target is a piece ID or a square. IDs are looked up first: hex piece IDs contain
+        // a comma too, so the two can't be told apart by their shape.
+        const found = Object.entries(board.getSquares()).find(([_, p]) => p?.id === target);
+        const square = (found ? found[0] : target) as Square;
+
         const piece = board.getPiece(square);
         if (!piece) return;
         
         // Create new piece with same position
+        // Same ID: it is still the same piece on the board (the server does the same).
         const newPiece = Piece.create(
-            `${piece.id}_transformed`,
+            piece.id,
             newType || piece.type,
             newColor || piece.color,
             square
         );
         
         if (newPiece) {
+            newPiece.hasMoved = piece.hasMoved;
             board.setPiece(square, newPiece);
         }
     }
 
     private executeRemove(effect: Effect, board: BoardClass): void {
         const square = effect.target as Square;
+        if (!board.getPiece(square)) return;
         board.setPiece(square, null);
+        board.triggerEffect('kill', square);
     }
 
     private executeSpawn(effect: Effect, board: BoardClass): void {
@@ -223,12 +220,14 @@ export class EffectExecutor {
         
         const [targetCol, targetRow] = toCoords(square);
         const useAlgebraic = !square.includes(',');
+        const squares = board.getSquares();
 
         for (let col = targetCol - r; col <= targetCol + r; col++) {
             for (let row = targetRow - r; row <= targetRow + r; row++) {
                 const sq = toSquare([col, row], useAlgebraic);
-                if (board.isActive(sq)) {
-                    board.setPiece(sq, null);
+                // Without a custom board shape every name counts as active, so also check it exists.
+                if (sq in squares && board.isActive(sq)) {
+                    board.clearSquare(sq);
                     board.triggerEffect('kill', sq); // Reuse kill effect visual for each exploded square
                 }
             }

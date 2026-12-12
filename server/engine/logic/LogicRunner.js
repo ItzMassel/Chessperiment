@@ -36,12 +36,30 @@ export class LogicRunner {
         }
         this.isExecuting = false;
     }
+    // What a trigger fired by another block needs to know about the move in progress.
+    static followUpContext(context) {
+        return { attacker: context.attacker, blasts: context.blasts };
+    }
+    // Fires only triggers with checkFrequency === 'every-square', for the squares a
+    // sliding piece passes through.
+    static executeForIntermediateSquare(piece, triggerType, context, board) {
+        if (!piece.logic || !Array.isArray(piece.logic))
+            return;
+        const triggers = piece.logic.filter((b) => b.type === 'trigger' && b.id === triggerType && b.checkFrequency === 'every-square');
+        for (const trigger of triggers) {
+            if (this.evaluateTriggerCondition(piece, trigger, context, board)) {
+                if (trigger.childId) {
+                    this.runBlock(piece, trigger.childId, context, board);
+                }
+            }
+        }
+    }
     static executeInternal(piece, triggerType, context, board) {
         // Fallback for renamed triggers
         let targetType = triggerType;
         if (triggerType === 'on-is-captured') {
-            // Check both new and old IDs
-            const triggers = piece.logic.filter((b) => b.type === 'trigger' && (b.id === 'on-is-captured' || b.id === 'on-capture' || b.id === 'on-captured'));
+            // Fires on the victim only (on-capture is its old ID)
+            const triggers = piece.logic.filter((b) => b.type === 'trigger' && (b.id === 'on-is-captured' || b.id === 'on-capture'));
             for (const trigger of triggers) {
                 if (this.evaluateTriggerCondition(piece, trigger, context, board)) {
                     if (trigger.childId) {
@@ -76,13 +94,13 @@ export class LogicRunner {
         switch (trigger.id) {
             case 'on-is-captured':
             case 'on-capture':
-            case 'on-captured':
-                // Smart trigger: handles both "I captured something" and "I was captured"
-                // If we are the victim (context.attacker exists and it's not us)
+                // Fires on the victim: match against the attacker type
                 if (context.attacker && context.attacker.id !== piece.id) {
                     return matchesType(context.attacker, vals.by);
                 }
-                // If we are the attacker (context.capturedPiece exists and it's not us)
+                return false;
+            case 'on-captured':
+                // Fires on the attacker: match against the captured piece type
                 if (context.capturedPiece && context.capturedPiece.id !== piece.id) {
                     return matchesType(context.capturedPiece, vals.by);
                 }
@@ -144,21 +162,24 @@ export class LogicRunner {
             return;
         const vals = this.resolveSocketValues(piece, block.socketValues);
         switch (block.id) {
-            case 'kill':
-                const isAttackerTarget = vals.target === 'Attacker';
-                const targetPiece = isAttackerTarget ? context.attacker : piece;
-                if (targetPiece) {
-                    const tPos = targetPiece.position;
+            case 'kill': {
+                const target = vals.target === 'Attacker' ? context.attacker : piece;
+                // A piece that already left the board must not take down whatever stands there now.
+                if (target && board.getPiece(target.position)?.id === target.id) {
+                    const tPos = target.position;
                     board.setPiece(tPos, null);
                     board.triggerEffect('kill', tPos);
-                    // If the piece itself or the active attacker is killed, stop the move
-                    if (targetPiece.id === piece.id || (context.attacker && targetPiece.id === context.attacker.id)) {
+                    // Killing the moving piece cancels its move. A piece that kills itself
+                    // while being captured must not block the capture.
+                    const mover = context.attacker ?? piece;
+                    if (target.id === mover.id) {
                         context.movePrevented = true;
                     }
                 }
                 break;
+            }
             case 'transformation':
-                if (vals.target) {
+                if (vals.target && board.getPiece(piece.position)?.id === piece.id) {
                     const newPiece = Piece.create(piece.id, vals.target, piece.color, piece.position);
                     newPiece.hasMoved = piece.hasMoved;
                     // Preserve variables? Maybe. Logic suggests transformation usually resets or inherits.
@@ -181,12 +202,12 @@ export class LogicRunner {
                             next = val;
                         piece.variables[vals.varName] = next;
                         // Recursive check
-                        this.execute(piece, 'on-var', {}, board);
+                        this.execute(piece, 'on-var', this.followUpContext(context), board);
                     }
                     else if (vals.op === '=') {
                         // Text assignment
                         piece.variables[vals.varName] = vals.value;
-                        this.execute(piece, 'on-var', {}, board);
+                        this.execute(piece, 'on-var', this.followUpContext(context), board);
                     }
                 }
                 break;
@@ -199,18 +220,17 @@ export class LogicRunner {
                 break;
             case 'explode':
                 if (vals.radius !== undefined) {
-                    const r = Number(vals.radius) || 0;
-                    const square = piece.position;
-                    const [targetCol, targetRow] = toCoords(square);
-                    const useAlgebraic = !square.includes(',');
-                    for (let col = targetCol - r; col <= targetCol + r; col++) {
-                        for (let row = targetRow - r; row <= targetRow + r; row++) {
-                            const sq = toSquare([col, row], useAlgebraic);
-                            if (board.isActive(sq)) {
-                                board.setPiece(sq, null);
-                                board.triggerEffect('kill', sq);
-                            }
-                        }
+                    const radius = Number(vals.radius) || 0;
+                    if (context.blasts) {
+                        // Set off by a move: it goes off once the pieces have landed (see movePiece).
+                        context.blasts.push({
+                            radius,
+                            byMover: piece.id === (context.attacker ?? piece).id,
+                            square: context.intermediateSquare ? context.to : undefined
+                        });
+                    }
+                    else {
+                        board.explode(piece.position, radius);
                     }
                 }
                 break;
@@ -222,9 +242,12 @@ export class LogicRunner {
                 context.preventAction = vals.action || 'Jump Back';
                 break;
             case 'win':
-                context.gameWon = true;
-                context.winner = piece.color;
+                // Announced right away: a win can come from any trigger, not only from a move.
+                board.triggerEffect('win', piece.color === 'white' ? 'white_win' : 'black_win');
                 break;
+            case 'ask-user':
+                // The server cannot wait for the answer, so it must not run what depends on it.
+                return;
             case 'if': {
                 const result = this.evaluateComparison(vals.left, vals.op, vals.right);
                 const branchId = result ? block.thenChildId : block.elseChildId;
