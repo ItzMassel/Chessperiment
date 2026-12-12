@@ -86,8 +86,8 @@ export const tutorialSteps: readonly StepDefinition[] = [
     id: "switch-to-moves",
     title: "Define Movement Rules",
     description:
-      "A piece without movement is just decoration. Switch to the 'Moves' tab in the sidebar to program how your piece travels across the board.",
-    placement: "left",
+      "A piece without movement is just decoration. Switch to the 'Moves' tab above the canvas to program how your piece travels across the board.",
+    placement: "bottom",
     type: "action",
     target: "[data-tutorial-target='mode-toggle-moves']",
   },
