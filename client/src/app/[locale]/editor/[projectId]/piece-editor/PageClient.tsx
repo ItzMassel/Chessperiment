@@ -7,7 +7,7 @@ import { useTranslations, useLocale } from 'next-intl';
 import { Project } from '@/types/Project';
 import { useProject } from '@/hooks/useProject';
 import { CustomPiece } from '@/types/firestore';
-import { Loader2, Palette, ArrowLeft } from 'lucide-react';
+import { Loader2, Palette, ArrowLeft, Move } from 'lucide-react';
 import Link from 'next/link';
 
 import PieceEditorSidebar from '@/components/editor/PieceEditorSidebar';
@@ -509,7 +509,7 @@ export default function PageClient({ projectId }: PageClientProps) {
                 >
                     <ArrowLeft className="w-6 h-6" />
                 </Link>
-                <div className="mb-12 text-center max-w-2xl">
+                <div className="mb-8 text-center max-w-2xl">
                     <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-400/10 text-amber-500 text-xs font-semibold uppercase tracking-widest mb-4 border border-amber-400/20">
                         <Palette size={14} /> {t('badge')}
                     </div>
@@ -521,6 +521,33 @@ export default function PageClient({ projectId }: PageClientProps) {
                     <p className="text-stone-500 dark:text-white/60 text-lg leading-relaxed max-w-lg mx-auto">
                         {project.name} - {t('description')}
                     </p>
+                </div>
+
+                {/* Mode Toggle (Design vs Moves) */}
+                <div className="w-full max-w-md mb-10">
+                    <div className="flex gap-1.5 p-1.5 rounded-2xl bg-white dark:bg-stone-900 border-2 border-amber-500/40 shadow-xl">
+                        {([
+                            { value: 'design', label: t('design'), Icon: Palette },
+                            { value: 'moves', label: t('moves'), Icon: Move },
+                        ] as const).map(({ value, label, Icon }) => (
+                            <button
+                                key={value}
+                                type="button"
+                                data-tutorial-target={`mode-toggle-${value}`}
+                                aria-pressed={mode === value}
+                                onClick={() => {
+                                    if (value === 'moves') tutorial?.goNext();
+                                    setMode(value);
+                                }}
+                                className={`flex-1 py-4 rounded-xl font-black text-sm uppercase tracking-widest transition-all flex items-center justify-center gap-2.5 ${mode === value
+                                    ? 'bg-amber-500 text-white dark:text-bg shadow-md'
+                                    : 'text-stone-600 dark:text-white/70 hover:bg-amber-500/10 hover:text-stone-900 dark:hover:text-white'
+                                    }`}
+                            >
+                                <Icon size={18} /> {label}
+                            </button>
+                        ))}
+                    </div>
                 </div>
 
                 {mode === 'design' ? (
@@ -598,7 +625,6 @@ export default function PageClient({ projectId }: PageClientProps) {
                 currentColor={editingColor}
                 setCurrentColor={setEditingColor}
                 mode={mode}
-                setMode={(m: any) => { if (m === 'moves') { tutorial?.goNext(); } setMode(m); }}
                 undo={undo}
                 redo={redo}
                 canUndo={historyIndex > 0}

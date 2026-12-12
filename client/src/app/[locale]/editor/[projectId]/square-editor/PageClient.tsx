@@ -116,8 +116,7 @@ export default function SquareLogicPageClient({ projectId }: { projectId: string
     const {
         project,
         loading,
-        saveProject,
-        isSaving: hookIsSaving
+        saveProject
     } = useProject(projectId);
 
     const [selectedSquare, setSelectedSquare] = useState<string | null>(null);
@@ -125,9 +124,7 @@ export default function SquareLogicPageClient({ projectId }: { projectId: string
     const [selectedSquares, setSelectedSquares] = useState<string[]>([]);
     const [activeCategory, setActiveCategory] = useState<string>('trigger');
     const [variables, setVariables] = useState<{ id: string, name: string, value: any }[]>([]);
-    const [isSaving, setIsSaving] = useState(false);
-    const isSavingRef = useRef(false);
-    const lastSavedDataRef = useRef<string>('');
+    const [saveState, setSaveState] = useState<'saved' | 'dirty' | 'saving' | 'error'>('saved');
     const [isSelecting, setIsSelecting] = useState(false);
     const [mounted, setMounted] = useState(false);
     const [isCreatingVar, setIsCreatingVar] = useState(false);
@@ -135,16 +132,26 @@ export default function SquareLogicPageClient({ projectId }: { projectId: string
     const workspaceRef = useRef<Blockly.Workspace | null>(null);
     const variablesRef = useRef(variables);
     const saveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-    const handleSaveRef = useRef<typeof handleSave | null>(null);
-    // Snapshot of the most recently generated (xml, logicJson), kept in sync with the
-    // live workspace so a flush-on-navigate doesn't have to read from a workspace that
-    // react-blockly may have already torn down by the time our cleanup runs.
-    const pendingSaveDataRef = useRef<{ xml: string, logicJson: any[] } | null>(null);
+    // The newest state of the workspace, with the squares and variables it belongs to.
+    // Every change overwrites it, and a save always writes the newest one, so it never
+    // writes an older snapshot than the one on screen. It is also what gets flushed when
+    // the page or the square is left, since react-blockly may already have disposed the
+    // workspace by then.
+    type Snapshot = { squares: string[]; xml: string; logicJson: any[]; variables: { id: string, name: string, value: any }[] };
+    const latestSnapshotRef = useRef<Snapshot | null>(null);
+    const saveInFlightRef = useRef<Promise<boolean> | null>(null);
+    const projectRef = useRef(project);
+    projectRef.current = project;
+    const saveProjectRef = useRef(saveProject);
+    saveProjectRef.current = saveProject;
 
     const targetSquares = useMemo(() => {
         if (bulkMode) return selectedSquares;
         return selectedSquare ? [selectedSquare] : [];
     }, [bulkMode, selectedSquares, selectedSquare]);
+
+    const targetSquaresRef = useRef(targetSquares);
+    targetSquaresRef.current = targetSquares;
 
     // The square (single-select) or first of the selection (bulk mode) whose saved logic
     // seeds the workspace. Derived synchronously (rather than mirrored into state by an
@@ -162,77 +169,102 @@ export default function SquareLogicPageClient({ projectId }: { projectId: string
 
     const currentXml = primarySquare ? ((project?.squareLogic?.[primarySquare] as any)?.blocklyXml || '') : '';
 
+    // Load a square's variables when it is opened. Only when the selection (or the project) is
+    // first there: our own saves change `project` too and must not reset what is being edited.
+    const hasProject = !!project;
     useEffect(() => {
-        if (!project || !primarySquare) {
-            setVariables([]);
-            return;
-        }
-        const logicDef = project.squareLogic?.[primarySquare];
-        if (logicDef) {
-            setVariables((logicDef as any).variables || []);
-            lastSavedDataRef.current = JSON.stringify({ xml: (logicDef as any).blocklyXml || '', variables: (logicDef as any).variables || [] });
-        } else {
-            setVariables([]);
-            lastSavedDataRef.current = JSON.stringify({ xml: '', variables: [] });
-        }
+        const logicDef = projectRef.current?.squareLogic?.[primarySquare ?? ''] as any;
+        setVariables(primarySquare && logicDef ? (logicDef.variables || []) : []);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [targetSquares.join(','), project]);
+    }, [targetSquares.join(','), hasProject]);
 
-    const handleSave = useCallback(async (xml: string, currentVars: any[] = variablesRef.current, logicJson: any[] = []) => {
-        if (!project || targetSquares.length === 0 || isSavingRef.current) return;
-
-        const currentData = { xml, variables: currentVars, logic: logicJson };
-        if (JSON.stringify(currentData) === lastSavedDataRef.current) return;
-
-        isSavingRef.current = true;
-        setIsSaving(true);
-        try {
-            const updatedSquareLogic: Record<string, any> = { ...(project.squareLogic || {}) };
-            for (const squareId of targetSquares) {
-                updatedSquareLogic[squareId] = {
-                    projectId,
-                    squareId,
-                    logic: logicJson,
-                    blocklyXml: xml,
-                    variables: currentVars,
-                    updatedAt: new Date(),
-                    userId: project.userId,
-                    createdAt: project.squareLogic?.[squareId]?.createdAt || new Date()
-                };
-            }
-
-            await saveProject({
-                squareLogic: updatedSquareLogic as Record<string, SquareLogicDefinition>
-            });
-
-            lastSavedDataRef.current = JSON.stringify(currentData);
-        } catch (error) {
-            console.error("Save failed:", error);
-        } finally {
-            setIsSaving(false);
-            isSavingRef.current = false;
+    // Writes `snapshot` (default: the newest one) to the project. Saves never overlap: a call
+    // waits for the running save, then saves what is newest. Resolves with whether it worked.
+    const persist = useCallback(async (snapshot?: Snapshot | null): Promise<boolean> => {
+        while (saveInFlightRef.current) {
+            await saveInFlightRef.current;
         }
-    }, [project, projectId, targetSquares, saveProject]);
 
-    useEffect(() => {
-        handleSaveRef.current = handleSave;
-    }, [handleSave]);
+        const snap = snapshot ?? latestSnapshotRef.current;
+        if (!snap || snap.squares.length === 0) return true; // nothing was edited
 
-    // Flush any pending debounced save when leaving this square or the page entirely,
-    // so navigating away right after an edit doesn't silently drop it. Uses the cached
-    // snapshot rather than re-reading the workspace, since react-blockly may have already
-    // disposed it by the time this cleanup runs (child effects clean up before parent ones).
-    useEffect(() => {
-        return () => {
-            if (saveTimerRef.current) {
-                clearTimeout(saveTimerRef.current);
-                if (pendingSaveDataRef.current) {
-                    const { xml, logicJson } = pendingSaveDataRef.current;
-                    handleSaveRef.current?.(xml, variablesRef.current, logicJson);
-                }
-            }
+        // Already stored? (Compared with the project, not with an earlier snapshot, so opening
+        // a square or a save that just finished never triggers another save.)
+        const stored = projectRef.current?.squareLogic as Record<string, any> | undefined;
+        const isStored = (square: string) => {
+            const saved = stored?.[square];
+            if (!saved) return snap.logicJson.length === 0 && snap.variables.length === 0;
+            return saved.blocklyXml === snap.xml
+                && JSON.stringify(saved.variables ?? []) === JSON.stringify(snap.variables)
+                && JSON.stringify(saved.logic ?? []) === JSON.stringify(snap.logicJson);
         };
-    }, [selectedSquare]);
+        if (snap.squares.every(isStored)) {
+            if (snap === latestSnapshotRef.current) setSaveState('saved');
+            return true;
+        }
+
+        const run = (async () => {
+            setSaveState('saving');
+            try {
+                // Built from the project as it is when the save runs, so a save that waited in
+                // line does not overwrite what the one before it stored (other squares included).
+                return await saveProjectRef.current(current => {
+                    const updatedSquareLogic: Record<string, any> = { ...(current.squareLogic || {}) };
+                    for (const squareId of snap.squares) {
+                        updatedSquareLogic[squareId] = {
+                            projectId,
+                            squareId,
+                            logic: snap.logicJson,
+                            blocklyXml: snap.xml,
+                            variables: snap.variables,
+                            updatedAt: new Date(),
+                            userId: current.userId,
+                            createdAt: current.squareLogic?.[squareId]?.createdAt || new Date()
+                        };
+                    }
+                    return { squareLogic: updatedSquareLogic as Record<string, SquareLogicDefinition> };
+                });
+            } catch (error) {
+                console.error('Save failed:', error);
+                return false;
+            }
+        })();
+
+        saveInFlightRef.current = run;
+        const ok = await run;
+        saveInFlightRef.current = null;
+        if (!ok) console.error('Save failed: project was not saved');
+
+        // Edits that arrived while saving are picked up by the next debounce / flush.
+        setSaveState(ok ? (latestSnapshotRef.current === snap ? 'saved' : 'dirty') : 'error');
+        return ok;
+    }, [projectId]);
+
+    // Save what is pending when the selected square(s) change, when the tab is hidden or
+    // closed, and when the page is left.
+    const targetKey = targetSquares.join(',');
+    useEffect(() => {
+        const flush = () => {
+            if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+            void persist(latestSnapshotRef.current);
+        };
+        const onVisibility = () => { if (document.visibilityState === 'hidden') flush(); };
+        document.addEventListener('visibilitychange', onVisibility);
+        window.addEventListener('pagehide', flush);
+        return () => {
+            document.removeEventListener('visibilitychange', onVisibility);
+            window.removeEventListener('pagehide', flush);
+            flush();
+        };
+    }, [targetKey, persist]);
+
+    // Ask before leaving with edits that could not be saved.
+    useEffect(() => {
+        if (saveState === 'saved') return;
+        const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
+        window.addEventListener('beforeunload', warn);
+        return () => window.removeEventListener('beforeunload', warn);
+    }, [saveState]);
 
     const generateLogicJson = (workspace: Blockly.Workspace) => {
         const logic: any[] = [];
@@ -283,27 +315,41 @@ export default function SquareLogicPageClient({ projectId }: { projectId: string
         workspaceRef.current = workspace;
         const xml = Blockly.Xml.domToText(Blockly.Xml.workspaceToDom(workspace));
         const logicJson = generateLogicJson(workspace);
-        pendingSaveDataRef.current = { xml, logicJson };
+        const snapshot: Snapshot = { squares: targetSquaresRef.current, xml, logicJson, variables: variablesRef.current };
+        latestSnapshotRef.current = snapshot;
+
+        setSaveState(prev => (prev === 'saving' ? prev : 'dirty'));
         if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = setTimeout(() => {
-            handleSave(xml, variablesRef.current, logicJson);
-        }, SAVE_DEBOUNCE_MS);
-    }, [handleSave]);
+        saveTimerRef.current = setTimeout(() => { void persist(snapshot); }, SAVE_DEBOUNCE_MS);
+    }, [persist]);
+
+    // Variables are saved together with the blocks, from the newest snapshot (so adding a
+    // variable does not blank the square's logic).
+    const saveVariables = (updated: { id: string, name: string, value: any }[]) => {
+        variablesRef.current = updated;
+        setVariables(updated);
+        const base = latestSnapshotRef.current;
+        const snapshot: Snapshot = {
+            squares: targetSquaresRef.current,
+            xml: base?.xml ?? currentXml,
+            logicJson: base?.logicJson ?? ((projectRef.current?.squareLogic?.[primarySquare ?? ''] as any)?.logic ?? []),
+            variables: updated
+        };
+        latestSnapshotRef.current = snapshot;
+        setSaveState('dirty');
+        void persist(snapshot);
+    };
 
     const createVariable = () => {
         if (!newVarName) return;
         const id = `var-${Date.now()}`;
-        const updated = [...variables, { id, name: newVarName, value: 0 }];
-        setVariables(updated);
+        saveVariables([...variables, { id, name: newVarName, value: 0 }]);
         setNewVarName('');
         setIsCreatingVar(false);
-        handleSave(currentXml, updated);
     };
 
     const deleteVariable = (id: string) => {
-        const updated = variables.filter(v => v.id !== id);
-        setVariables(updated);
-        handleSave(currentXml, updated);
+        saveVariables(variables.filter(v => v.id !== id));
     };
 
     // ─── AI Tool Registration ───
@@ -376,18 +422,14 @@ export default function SquareLogicPageClient({ projectId }: { projectId: string
         },
         create_square_variable: async (args: Record<string, any>) => {
             const id = `var-${Date.now()}`;
-            const updated = [...variables, { id, name: args.name, value: 0 }];
-            setVariables(updated);
-            handleSave(currentXml, updated);
+            saveVariables([...variables, { id, name: args.name, value: 0 }]);
             return JSON.stringify({ success: true, variableId: id });
         },
         delete_square_variable: async (args: Record<string, any>) => {
-            const updated = variables.filter(v => v.id !== args.variableId);
-            setVariables(updated);
-            handleSave(currentXml, updated);
+            saveVariables(variables.filter(v => v.id !== args.variableId));
             return JSON.stringify({ success: true });
         },
-    }), [project, selectedSquare, variables, currentXml, handleSave]);
+    }), [project, selectedSquare, variables, currentXml, persist]);
 
     useAIToolRegistration(squareToolHandlers);
 
@@ -467,11 +509,8 @@ export default function SquareLogicPageClient({ projectId }: { projectId: string
             <div className="w-[60px] border-r border-white/5 bg-[#161920] flex flex-col items-center py-6 gap-8 z-30">
                 <button data-tutorial-target="nav-project-overview" onClick={async () => {
                     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-                    if (workspaceRef.current) {
-                        const xml = Blockly.Xml.domToText(Blockly.Xml.workspaceToDom(workspaceRef.current));
-                        const logicJson = generateLogicJson(workspaceRef.current);
-                        await handleSave(xml, variablesRef.current, logicJson);
-                    }
+                    const saved = await persist(latestSnapshotRef.current);
+                    if (!saved && !window.confirm('Your changes could not be saved. Leave anyway?')) return;
                     router.push(`/editor/${projectId}`);
                 }} className="p-2 bg-white/5 rounded-xl text-white/50 hover:text-white hover:bg-white/10 transition-all active:scale-95 duration-200">
                     <ChevronLeft size={20} />
@@ -487,16 +526,24 @@ export default function SquareLogicPageClient({ projectId }: { projectId: string
                     </button>
                 ))}
                 <div className="mt-auto mb-4">
-                    <button onClick={() => {
-                        if (workspaceRef.current) {
-                            const xml = Blockly.Xml.domToText(Blockly.Xml.workspaceToDom(workspaceRef.current));
-                            const logicJson = generateLogicJson(workspaceRef.current);
-                            handleSave(xml, variablesRef.current, logicJson);
-                        } else {
-                            handleSave(currentXml, variablesRef.current);
-                        }
-                    }} disabled={isSaving || hookIsSaving} className={`p-3 rounded-xl transition-all duration-300 active:scale-90 ${isSaving || hookIsSaving ? 'text-amber-500 bg-amber-500/10' : 'text-stone-500 hover:text-white hover:bg-white/5'}`}>
-                        <Save size={20} className={isSaving || hookIsSaving ? 'animate-pulse' : ''} />
+                    <button
+                        onClick={() => {
+                            if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+                            void persist(latestSnapshotRef.current);
+                        }}
+                        disabled={saveState === 'saving'}
+                        title={saveState === 'error' ? 'Saving failed. Click to try again.' : 'Save'}
+                        className={`p-3 rounded-xl transition-all duration-300 active:scale-90 ${
+                            saveState === 'saving' ? 'text-amber-500 bg-amber-500/10'
+                            : saveState === 'error' ? 'text-red-400 bg-red-500/10 hover:bg-red-500/20'
+                            : saveState === 'dirty' ? 'text-amber-400 hover:bg-white/5'
+                            : 'text-stone-500 hover:text-white hover:bg-white/5'
+                        }`}
+                    >
+                        <Save size={20} className={saveState === 'saving' ? 'animate-pulse' : ''} />
+                        <span className="text-[10px] block mt-1 font-bold text-center">
+                            {saveState === 'saving' ? 'SAVING' : saveState === 'error' ? 'RETRY' : saveState === 'dirty' ? 'SAVE' : 'SAVED'}
+                        </span>
                     </button>
                 </div>
             </div>

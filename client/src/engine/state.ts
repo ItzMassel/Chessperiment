@@ -73,6 +73,12 @@ export class BoardStateManager {
         return this.history;
     }
 
+    /** The last move ended somewhere else than planned (the piece slid on). */
+    retargetLastMove(to: Square) {
+        const last = this.history[this.history.length - 1];
+        if (last) last.to = to;
+    }
+
     revertLastMove() {
         if (this.history.length === 0) return;
         this.history.pop();

@@ -13,10 +13,8 @@ import { createClient } from "redis";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const require = createRequire(import.meta.url);
-// Engine imports - BoardClass, Piece, and EngineGame are used for custom game logic
-import { BoardClass } from "./engine/board.js";
-import { Piece } from "./engine/piece.js";
-import { EngineGame } from "./engine/game.js";
+// Custom games run on the client's engine, bundled by `npm run build` (see engine-entry.js)
+import { BoardClass, Piece, Game as EngineGame, LogicRunner } from "./build/engine.js";
 
 // Import Stockfish pool for efficient engine management
 import { stockfishPool } from "./stockfish-pool.js";
@@ -107,6 +105,18 @@ const io = new Server(server, {
   },
   maxHttpBufferSize: 1e8, // 100 MB for custom assets
 });
+// The board state a client rebuilds its own engine from
+function boardSnapshot(board) {
+  return {
+    squares: board.getSquares(),
+    turn: board.getTurn(),
+    history: board.getHistory(),
+    width: board.width,
+    height: board.height,
+    gridType: board.gridType,
+  };
+}
+
 class Game {
   constructor(creatorPlayerId, customData = null) {
     this.roomId = uuidv4().substring(0, 8).trim().toUpperCase();
@@ -705,7 +715,7 @@ io.on("connection", (socket) => {
             color: existingColor === "w" ? "white" : "black",
             isCustom: existingGame.isCustom,
             customData: existingGame.customData || null,
-            boardState: existingGame.isCustom && existingGame.engine ? existingGame.engine.getSnapshot() : null,
+            boardState: existingGame.isCustom && existingGame.engine ? boardSnapshot(existingGame.engine) : null,
           });
           return;
         }
@@ -745,7 +755,7 @@ io.on("connection", (socket) => {
       color: "white",
       isCustom: game.isCustom,
       customData: game.customData || null,
-      boardState: game.isCustom && game.engine ? game.engine.getSnapshot() : null,
+      boardState: game.isCustom && game.engine ? boardSnapshot(game.engine) : null,
     });
     console.log("📤 room_created event emitted");
   });
@@ -847,7 +857,7 @@ io.on("connection", (socket) => {
         customData: game.customData,
         isCustom: game.isCustom,
         turn: game.turn,
-        boardState: game.isCustom && game.engine ? game.engine.getSnapshot() : null,
+        boardState: game.isCustom && game.engine ? boardSnapshot(game.engine) : null,
       });
       return;
     }
@@ -876,7 +886,7 @@ io.on("connection", (socket) => {
           color: reassignColor === "w" ? "white" : "black",
           customData: game.customData,
           isCustom: game.isCustom,
-          boardState: game.isCustom && game.engine ? game.engine.getSnapshot() : null,
+          boardState: game.isCustom && game.engine ? boardSnapshot(game.engine) : null,
         });
         if (game.players.white && game.players.black) {
           game.status = "playing";
@@ -887,7 +897,7 @@ io.on("connection", (socket) => {
             status: "playing",
             customData: game.customData,
             isCustom: game.isCustom,
-            boardState: game.isCustom && game.engine ? game.engine.getSnapshot() : null,
+            boardState: game.isCustom && game.engine ? boardSnapshot(game.engine) : null,
           });
         }
         return;
@@ -908,7 +918,7 @@ io.on("connection", (socket) => {
         isCustom: game.isCustom,
         turn: game.turn,
         boardState:
-          game.isCustom && game.engine ? game.engine.getSnapshot() : null,
+          game.isCustom && game.engine ? boardSnapshot(game.engine) : null,
       });
       return;
     }
@@ -923,7 +933,7 @@ io.on("connection", (socket) => {
       customData: game.customData,
       isCustom: game.isCustom,
       boardState:
-        game.isCustom && game.engine ? game.engine.getSnapshot() : null,
+        game.isCustom && game.engine ? boardSnapshot(game.engine) : null,
     });
     if (game.players.white && game.players.black) {
       game.status = "playing";
@@ -935,7 +945,7 @@ io.on("connection", (socket) => {
         customData: game.customData,
         isCustom: game.isCustom,
         boardState:
-          game.isCustom && game.engine ? game.engine.getSnapshot() : null,
+          game.isCustom && game.engine ? boardSnapshot(game.engine) : null,
       });
     }
   });
@@ -952,7 +962,7 @@ io.on("connection", (socket) => {
       customData: game.customData || null,
       fen: game.board_fen,
       color: color ? (color === "w" ? "white" : "black") : "",
-      boardState: game.isCustom && game.engine ? game.engine.getSnapshot() : null,
+      boardState: game.isCustom && game.engine ? boardSnapshot(game.engine) : null,
     });
   });
 
@@ -1071,15 +1081,16 @@ io.on("connection", (socket) => {
             fen: game.board_fen,
             gameStatus: game.status,
             turn: game.turn,
-            boardState: game.engine.getSnapshot(),
+            boardState: boardSnapshot(game.engine),
           });
         } else {
           console.warn(
             `[Custom Move Rejected] Invalid move: ${data.from}->${data.to}`,
           );
-          const engineReason = game.gameEngine?.getBoard()?.lastRejectionReason;
-          socket.emit("error", { message: engineReason || "Invalid move" });
+          socket.emit("error", { message: "Invalid move" });
         }
+        // ask-user answers are not sent to the server, so drop the prompts this move queued
+        LogicRunner.discardPendingAsks();
         return;
       }
       // -------------------------
