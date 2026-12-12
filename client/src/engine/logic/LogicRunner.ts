@@ -49,6 +49,11 @@ export class LogicRunner {
         }
     }
 
+    /** For a host that has nobody to ask (the game server): forget the waiting prompts. */
+    static discardPendingAsks() {
+        this.pendingAsks.clear();
+    }
+
     static execute(piece: LogicPiece, triggerType: string, context: any, board: BoardClass, effectExecutor?: EffectExecutor) {
         if (!piece.logic || !Array.isArray(piece.logic)) return;
         

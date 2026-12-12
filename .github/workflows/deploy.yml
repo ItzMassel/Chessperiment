@@ -33,4 +33,5 @@ jobs:
 
             cd ../server
             npm install
-            pm2 restart chessperiment-backend --update-env
+            # The server's engine is built from client/src/engine; keep the old process if that fails
+            npm run build && pm2 restart chessperiment-backend --update-env
