@@ -553,6 +553,7 @@ export default function PageClient({ projectId }: PageClientProps) {
                             <MoveNotationPage
                                 key={selectedPieceId || 'new'}
                                 moves={currentMoves}
+                                variables={currentVariables.map(v => v.name)}
                                 onUpdate={(moves) => {
                                     setCurrentMoves(moves);
                                     handleSavePiece({ moves }, true);

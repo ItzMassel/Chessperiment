@@ -516,7 +516,8 @@
                 "title": "Move Notation",
                 "description": "Build moves with the keypad or type them. Click into the field to edit like any text.",
                 "currentMove": "Notation",
-                "editHint": "Select a part (double-click) and press a key to replace it. del removes a whole part like jump( at once. Counts can also grow with a piece variable: type run(1,0)1+reach for one square plus the value of the variable \"reach\".",
+                "editHint": "Select a part (double-click) and press a key to replace it. del removes a whole part like jump( at once. x, y and the count can also use a variable of this piece (the ones you make in the advanced piece editor): press its tile, or type run(reach,1)n, run(1,-reach) or run(1,0)1+reach, where 1+reach means one plus the current value of \"reach\". A variable that was never set counts as 0.",
+                "variablesLabel": "Piece variables",
                 "keypadLabel": "Interactive command keypad",
                 "keys": {
                     "del": "del",
@@ -530,6 +531,7 @@
                     "modifierAtStart": "sym, bounce and wrap belong at the very start of a move.",
                     "modifierTwice": "This modifier is already used on this move.",
                     "finishBeforeNext": "Finish the current move before starting a new one",
+                    "minusPosition": "A minus only goes in front of x or y, right after the bracket or the comma.",
                     "countDone": "The count is already set. Press ; to start the next move.",
                     "zeroZero": "x and y can't both be 0",
                     "countMin": "The count must be at least 1",

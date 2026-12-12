@@ -1,11 +1,18 @@
 export const BLOCKED = "#blocked";
+const isVarAmount = (a) => !!a && typeof a === "object" && typeof a.variable === "string" && typeof a.base === "number";
+const isAmount = (a) => typeof a === "number" || isVarAmount(a);
 /** True for moves in this notation. Old condition-based rules have no `kind`. */
 export function isNotationMove(m) {
     const move = m;
-    return (!!move &&
-        typeof move.kind === "string" &&
-        typeof move.x === "number" &&
-        typeof move.y === "number");
+    return !!move && typeof move.kind === "string" && isAmount(move.x) && isAmount(move.y);
+}
+/** The number an Amount stands for right now (a variable that was never set counts as 0). */
+export function resolveAmount(amount, variables) {
+    if (typeof amount === "number")
+        return amount;
+    const value = Number(variables?.[amount.variable] ?? 0);
+    const safe = Number.isFinite(value) ? value : 0;
+    return amount.base + (amount.sign === -1 ? -safe : safe);
 }
 /** All distinct mirrored / swapped variants of (x, y): 8 for a knight, 4 for (1,1) or (0,1). */
 export function symExpand(x, y) {
@@ -21,13 +28,16 @@ export function symExpand(x, y) {
     }
     return [...variants.values()];
 }
-/** Keeps only notation moves and resolves `sym`. Returns new objects, the input is untouched. */
+/**
+ * Keeps only notation moves and resolves `sym`. Returns new objects, the input is untouched.
+ * A move whose x or y comes from a variable keeps its `sym` until getLegalMoves knows the value.
+ */
 export function expandMoves(moves) {
     const expanded = [];
     for (const move of moves) {
         if (!isNotationMove(move))
             continue;
-        if (move.modifier === "sym") {
+        if (move.modifier === "sym" && typeof move.x === "number" && typeof move.y === "number") {
             const { modifier, ...rest } = move;
             for (const [x, y] of symExpand(move.x, move.y)) {
                 expanded.push({ ...rest, x, y });
@@ -45,17 +55,27 @@ export function resolveCount(count, variables) {
         return Infinity;
     if (typeof count === "number")
         return count;
-    if (count && typeof count === "object") {
-        const value = Number(variables?.[count.variable] ?? 0);
-        return Math.max(0, Math.floor(count.base + (Number.isFinite(value) ? value : 0)));
-    }
+    if (isVarAmount(count))
+        return Math.max(0, Math.floor(resolveAmount(count, variables)));
     return 1;
+}
+/** The move with its x and y worked out for the current variables, `sym` resolved when it was waiting for them. */
+function concreteMoves(move, variables) {
+    if (typeof move.x === "number" && typeof move.y === "number")
+        return [move];
+    const x = Math.trunc(resolveAmount(move.x, variables)) + 0;
+    const y = Math.trunc(resolveAmount(move.y, variables)) + 0;
+    if (move.modifier === "sym") {
+        const { modifier, ...rest } = move;
+        return symExpand(x, y).map(([sx, sy]) => ({ ...rest, x: sx, y: sy }));
+    }
+    return [{ ...move, x, y }];
 }
 export function getLegalMoves(board, from, color, moves, variables) {
     const found = new Map();
     const forward = color === "black" ? -1 : 1;
     const height = board.length;
-    for (const move of moves) {
+    for (const move of moves.flatMap((m) => concreteMoves(m, variables))) {
         let stepX = move.x;
         let stepY = move.y * forward;
         // A step of (0,0) never leaves the square; skip it so "n" cannot loop forever.

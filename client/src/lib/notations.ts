@@ -1,4 +1,4 @@
-import type { Count, Move } from "@/engine/vectorNotation";
+import type { Amount, Count, Move } from "@/engine/vectorNotation";
 import { formatMoves } from "@/lib/notationEditor";
 
 export function notation_to_object(token:any) {
@@ -15,7 +15,7 @@ export function notation_to_object(token:any) {
   };
 }
 
-export function object_to_notation(token:{modifier?:"sym",kind?:string,x?:number,y?:number,count?:Count,bounce?:true,wrap?:true}) {
+export function object_to_notation(token:{modifier?:"sym",kind?:string,x?:Amount,y?:Amount,count?:Count,bounce?:true,wrap?:true}) {
     // Full moves, including bounce / wrap and variable counts, are written by the notation editor's formatter
     if (token.kind && token.x !== undefined && token.y !== undefined) return formatMoves([token as Move]);
     return`${token.modifier ? token.modifier + "(" : ""}${token.kind ? token.kind : ""}${token.kind ? "(" : ""}${token.x !== undefined ? token.x : ""}${token.y !== undefined ? "," : ""}${token.y !== undefined ? token.y : ""}${token.kind ? ")" : ""}${typeof token.count === "object" ? "" : token.count !== undefined ? token.count : ""}${token.modifier ? ")" : ""}`

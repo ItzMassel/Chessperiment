@@ -2,8 +2,9 @@
 # Text editing for the move notation
 
 The notation field is a plain text field holding e.g.  run(1,1)n;sym(jump(2,1))
-and, wrapped around a move, the modifiers sym( bounce( wrap(, e.g. bounce(run(1,1)n). A count can
-also be 1+name: one more than the value of the piece's variable "name".
+and, wrapped around a move, the modifiers sym( bounce( wrap(, e.g. bounce(run(1,1)n).
+x, y and the count can also use a variable of the piece (made in the advanced piece editor):
+run(reach,1)n  run(1,-reach)  run(1,0)2+reach  - "name" is its value, "2+name" two more than it.
 These are pure functions so they can be tested without a browser:
 
   applyKey      what a keypad key does at the caret
@@ -11,7 +12,7 @@ These are pure functions so they can be tested without a browser:
   parseNotation text -> moves, or the reason it is not valid
   formatMoves   moves -> text
 */
-import type { Count, Move } from "@/engine/vectorNotation";
+import type { Amount, Count, Move } from "@/engine/vectorNotation";
 
 export type FeedbackKey =
   | "chooseKind"
@@ -20,6 +21,7 @@ export type FeedbackKey =
   | "symAtStart"
   | "modifierAtStart"
   | "modifierTwice"
+  | "minusPosition"
   | "finishBeforeNext"
   | "countDone"
   | "zeroZero"
@@ -30,11 +32,17 @@ export type ParseResult =
   | { moves: Move[] }
   | { error: FeedbackKey | "syntax"; segment?: string };
 
-/** The count as typed: 3, n, or 1+name (just name when the base is 0). */
+/** A number or variable as typed: 3, name, -name, 2+name, 2-name. */
+function formatAmount(amount: Amount | "n"): string {
+  if (typeof amount === "number" || amount === "n") return String(amount);
+  const minus = amount.sign === -1;
+  if (amount.base) return `${amount.base}${minus ? "-" : "+"}${amount.variable}`;
+  return `${minus ? "-" : ""}${amount.variable}`;
+}
+
+/** The count as typed: 3, n, name, or 2+name. */
 function formatCount(count: Count | undefined): string {
-  if (count === undefined) return "";
-  if (typeof count === "object") return count.base ? `${count.base}+${count.variable}` : count.variable;
-  return String(count);
+  return count === undefined ? "" : formatAmount(count);
 }
 
 /** Modifiers in the order they are written, outermost first. */
@@ -49,16 +57,19 @@ export function formatMoves(moves: Move[]): string {
   return moves
     .map((m) => {
       const mods = modifiersOf(m);
-      return `${mods.map((mod) => `${mod}(`).join("")}${m.kind}(${m.x},${m.y})${formatCount(m.count)}${")".repeat(mods.length)}`;
+      return `${mods.map((mod) => `${mod}(`).join("")}${m.kind}(${formatAmount(m.x)},${formatAmount(m.y)})${formatCount(m.count)}${")".repeat(mods.length)}`;
     })
     .join(";");
 }
 
 // --- reading --------------------------------------------------------------------
 
+const NAME = String.raw`[A-Za-z_]\w*`;
+// x and y: a number, a variable (optionally negated), or a number plus / minus a variable
+const COORD = String.raw`-?\d+[+-]${NAME}|-?${NAME}|-?\d+`;
 // A count is digits, n (unlimited), or [digits+]name for "that much plus the variable"
-const COUNT = String.raw`\d+|n(?!\w)|(?:\d+\+)?[A-Za-z_]\w*`;
-const MOVE = new RegExp(String.raw`^((?:(?:sym|bounce|wrap)\()*)(run|jump)\((-?\d+),(-?\d+)\)(${COUNT})?(\)*)$`);
+const COUNT = String.raw`\d+|n(?!\w)|(?:\d+\+)?${NAME}`;
+const MOVE = new RegExp(String.raw`^((?:(?:sym|bounce|wrap)\()*)(run|jump)\((${COORD}),(${COORD})\)(${COUNT})?(\)*)$`);
 
 export function parseNotation(value: string): ParseResult {
   const moves: Move[] = [];
@@ -74,8 +85,8 @@ export function parseNotation(value: string): ParseResult {
     // A closing ")" only belongs there when it closes a modifier that was opened, and each modifier is used once
     if (closers.length > mods.length || new Set(mods).size !== mods.length) return { error: "syntax", segment };
 
-    const x = Number(xText);
-    const y = Number(yText);
+    const x = parseAmount(xText);
+    const y = parseAmount(yText);
     if (x === 0 && y === 0) return { error: "zeroZero" };
     if (countText === "0") return { error: "countMin" };
 
@@ -89,11 +100,19 @@ export function parseNotation(value: string): ParseResult {
   return { moves };
 }
 
+function parseAmount(text: string): Amount {
+  if (/^-?\d+$/.test(text)) return Number(text);
+  const withBase = /^(-?\d+)([+-])(.+)$/.exec(text);
+  if (withBase) {
+    const amount: Amount = { base: Number(withBase[1]), variable: withBase[3] };
+    if (withBase[2] === "-") amount.sign = -1;
+    return amount;
+  }
+  return text.startsWith("-") ? { base: 0, variable: text.slice(1), sign: -1 } : { base: 0, variable: text };
+}
+
 function parseCount(text: string): Count {
-  if (text === "n") return "n";
-  if (/^\d+$/.test(text)) return Number(text);
-  const [, base, variable] = /^(?:(\d+)\+)?(.+)$/.exec(text)!;
-  return { base: base ? Number(base) : 0, variable };
+  return text === "n" ? "n" : parseAmount(text);
 }
 
 // --- keypad ---------------------------------------------------------------------
@@ -107,9 +126,11 @@ const insert = (value: string, start: number, end: number, text: string): KeyRes
 const PREFIX = String.raw`(?:(?:sym|bounce|wrap)\()*`;
 const OPEN_MODIFIERS = /^(?:(?:sym|bounce|wrap)\()+$/;
 const OPEN_KIND = new RegExp(String.raw`^${PREFIX}(?:run|jump)\($`);
-const AFTER_X = new RegExp(String.raw`^${PREFIX}(?:run|jump)\((-?\d+),$`);
-const AFTER_Y = new RegExp(String.raw`^${PREFIX}(?:run|jump)\(-?\d+,-?\d+\)$`);
-const AFTER_COUNT = new RegExp(String.raw`^${PREFIX}(?:run|jump)\(-?\d+,-?\d+\)(${COUNT})$`);
+const MINUS_X = new RegExp(String.raw`^${PREFIX}(?:run|jump)\(-$`);
+const AFTER_X = new RegExp(String.raw`^${PREFIX}(?:run|jump)\((${COORD}),$`);
+const MINUS_Y = new RegExp(String.raw`^${PREFIX}(?:run|jump)\((?:${COORD}),-$`);
+const AFTER_Y = new RegExp(String.raw`^${PREFIX}(?:run|jump)\((?:${COORD}),(?:${COORD})\)$`);
+const AFTER_COUNT = new RegExp(String.raw`^${PREFIX}(?:run|jump)\((?:${COORD}),(?:${COORD})\)(${COUNT})$`);
 
 /** Closes parentheses that sym( left open, so a finished move can be followed by ";". */
 const closeOpen = (segment: string) => {
@@ -135,7 +156,8 @@ export function applyKey(value: string, start: number, end: number, key: string 
 
   const complete = AFTER_Y.test(segment) || AFTER_COUNT.test(segment);
   const known =
-    segment === "" || OPEN_MODIFIERS.test(segment) || OPEN_KIND.test(segment) || AFTER_X.test(segment) || complete;
+    segment === "" || OPEN_MODIFIERS.test(segment) || OPEN_KIND.test(segment) || AFTER_X.test(segment) || complete ||
+    MINUS_X.test(segment) || MINUS_Y.test(segment);
   // Text typed by hand that does not fit any step: behave like a normal text field
   if (!known) return insert(value, start, end, label);
 
@@ -162,9 +184,16 @@ export function applyKey(value: string, start: number, end: number, key: string 
     return { error: fail };
   }
 
+  if (label === "-") {
+    // A minus goes in front of x or y
+    if (OPEN_KIND.test(segment) || AFTER_X.test(segment)) return done(segment + "-");
+    return { error: "minusPosition" };
+  }
+
   if (/^\d$/.test(label)) {
     if (segment === "" || OPEN_MODIFIERS.test(segment)) return { error: "chooseKind" };
-    if (OPEN_KIND.test(segment)) return done(`${segment}${label},`);
+    if (OPEN_KIND.test(segment) || MINUS_X.test(segment)) return done(`${segment}${label},`);
+    if (MINUS_Y.test(segment)) return done(`${segment}${label})`);
     const x = AFTER_X.exec(segment);
     if (x) {
       if (Number(x[1]) === 0 && label === "0") return { error: "zeroZero" };
@@ -193,11 +222,33 @@ export function applyKey(value: string, start: number, end: number, key: string 
 }
 
 /**
+ * What a variable tile does at the caret: puts the name where the next value goes
+ * (x, then y, then the count). Anywhere else it simply inserts the name.
+ */
+export function applyVariable(value: string, start: number, end: number, name: string): KeyResult {
+  if (start !== end || start < value.length) return insert(value, start, end, name);
+
+  const cut = value.lastIndexOf(";");
+  const head = value.slice(0, cut + 1);
+  const segment = value.slice(cut + 1);
+  const done = (next: string): KeyResult => ({ value: head + next, caret: (head + next).length });
+
+  if (segment === "" || OPEN_MODIFIERS.test(segment)) return { error: "chooseKind" };
+  if (OPEN_KIND.test(segment) || MINUS_X.test(segment)) return done(`${segment}${name},`);
+  if (AFTER_X.test(segment) || MINUS_Y.test(segment)) return done(`${segment}${name})`);
+  if (AFTER_Y.test(segment)) return done(segment + name);
+  // after a number count (3) the variable is added to it: 3+name
+  const count = AFTER_COUNT.exec(segment)?.[1];
+  if (count !== undefined) return /^\d+$/.test(count) ? done(`${segment}+${name}`) : { error: "countDone" };
+  return insert(value, start, end, name);
+}
+
+/**
  * The word or number at the caret, used for double-click.
  * (A browser would select "2,1" as one word, which would replace x and y together.)
  */
 export function tokenAt(value: string, index: number): { start: number; end: number } | null {
-  const tokens = [...value.matchAll(/[A-Za-z]+|-?\d+/g)].map((m) => ({
+  const tokens = [...value.matchAll(/[A-Za-z_]\w*|-?\d+/g)].map((m) => ({
     start: m.index ?? 0,
     end: (m.index ?? 0) + m[0].length,
   }));
@@ -225,7 +276,12 @@ export function deleteToken(value: string, start: number, end: number): { value:
     // an empty pair sym(|) or run(|) loses its closing parenthesis too
     if (after.startsWith(")")) after = after.slice(1);
   } else {
-    const pattern = [/-?\d+,$/, /-?\d+\)$/, /[A-Za-z]+$/, /-?\d+$/, /\s+$/]
+    const pattern = [
+      new RegExp(String.raw`(?:${COORD})[,)]$`),
+      new RegExp(String.raw`(?:\d+\+)?${NAME}$`),
+      /-?\d+$/,
+      /\s+$/,
+    ]
       .map((p) => p.exec(before))
       .find(Boolean);
     if (pattern) removed = pattern[0].length;

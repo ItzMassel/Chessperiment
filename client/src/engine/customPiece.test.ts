@@ -138,5 +138,23 @@ const LEGACY_KNIGHT_2_1 = [
   test("a clone keeps the grown reach", reachable(rook.clone() as CustomPiece, board), [sq(0, 0), sq(0, 2), sq(0, 3), sq(1, 1), sq(2, 1)].sort());
 }
 
+// --- a variable in x: a jumper that goes one file further after every move ---------------
+{
+  const RULES = [{ kind: "jump", x: { base: 1, variable: "steps" }, y: 0 }];
+  const LOGIC = [
+    { id: "on-move", type: "trigger", instanceId: "t1", socketValues: {}, childId: "m1", checkFrequency: "every-move" },
+    { id: "modify-var", type: "effect", instanceId: "m1", socketValues: { varName: { type: "variable", name: "steps", variableOnly: true }, op: "+=", value: 1 }, childId: null },
+  ];
+  const board = boardWith(() => {});
+  const jumper = Piece.create("j-1", "jumper", "white", sq(0, 0), RULES, LOGIC, "jumper") as CustomPiece;
+  board.setPiece(sq(0, 0), jumper);
+  test("a variable x starts at its base", reachable(jumper, board), [sq(1, 0)]);
+  test("the first move succeeds", board.movePiece(sq(0, 0), sq(1, 0)), true);
+  test("every move raises the variable", jumper.variables["steps"], 1);
+  test("the next jump is one file longer", reachable(jumper, board), [sq(3, 0)]);
+  test("the second move succeeds", board.movePiece(sq(1, 0), sq(3, 0)), true);
+  test("and it keeps growing", reachable(jumper, board), [sq(6, 0)]);
+}
+
 console.log(failed === 0 ? "\nALL PASS" : `\n${failed} FAILED`);
 process.exit(failed === 0 ? 0 : 1);

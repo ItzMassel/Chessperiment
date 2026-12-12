@@ -2,9 +2,18 @@
 import { useState, useEffect, useLayoutEffect, useRef, type JSX } from "react"
 import { useTranslations } from "next-intl"
 import { isNotationMove } from "@/engine/vectorNotation"
-import { applyKey, deleteToken, formatMoves, parseNotation, tokenAt } from "@/lib/notationEditor"
+import { applyKey, applyVariable, deleteToken, formatMoves, parseNotation, tokenAt } from "@/lib/notationEditor"
 
-export default function MoveNotationPage({ moves: savedMoves, onUpdate }: { moves: any[], onUpdate: (moves: any[]) => void }) {
+// Variable names that can be written into the notation (letters, digits and _, not starting with a digit)
+const USABLE_NAME = /^[A-Za-z_]\w*$/
+
+export default function MoveNotationPage({ moves: savedMoves, onUpdate, variables = [] }: {
+    moves: any[]
+    onUpdate: (moves: any[]) => void
+    /** Names of the variables the piece defines in the advanced piece editor */
+    variables?: string[]
+}) {
+    const usableVariables = [...new Set(variables)].filter(name => USABLE_NAME.test(name))
     const t = useTranslations("Editor.Piece.MoveNotation")
     // Pieces saved before the notation existed hold old condition-based rules in the same moves[].
     // They are not editable here, but they are kept untouched when saving.
@@ -81,6 +90,17 @@ export default function MoveNotationPage({ moves: savedMoves, onUpdate }: { move
         edit(result)
     }
 
+    const handlePressedVariable = (name: string) => {
+        setFeedback(undefined)
+        const { start, end } = selection()
+        const result = applyVariable(value, start, end, name)
+        if ("error" in result) {
+            setFeedback(t(`feedback.${result.error}`))
+            return
+        }
+        edit(result)
+    }
+
     return (
         <div className="w-full max-w-5xl mx-auto space-y-8 p-4">
             <div>
@@ -91,7 +111,7 @@ export default function MoveNotationPage({ moves: savedMoves, onUpdate }: { move
             </div>
 
             <div className="flex flex-col md:flex-row gap-8 items-start">
-                <Keyboard handlePressedButton={handlePressedButton} />
+                <Keyboard handlePressedButton={handlePressedButton} variables={usableVariables} onVariable={handlePressedVariable} />
 
                 <div className="flex-1 w-full space-y-4">
                     <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-white/10 rounded-3xl p-6 shadow-xl">
@@ -110,7 +130,7 @@ export default function MoveNotationPage({ moves: savedMoves, onUpdate }: { move
                             autoCapitalize="off"
                             autoCorrect="off"
                             inputMode="none"
-                            placeholder="run(1,0)n;sym(jump(2,1));bounce(run(1,1)n)"
+                            placeholder="run(1,0)n;sym(jump(2,1));run(1,0)1+reach"
                             onFocus={() => { hasCaret.current = true }}
                             onSelect={(e) => {
                                 const el = e.currentTarget
@@ -168,6 +188,7 @@ const tiles: Tile[] = [
   { id: "command-bounce", label: "bounce", variant: "command" },
   { id: "command-wrap", label: "wrap", variant: "command" },
   { id: "command-n", label: "n", variant: "command" },
+  { id: "command-minus", label: "-", variant: "command" },
   { id: "command-semicolon", label: ";", variant: "command" },
   { id: "command-del", label: "del", variant: "command" },
   { id: "command-enter", label: "enter", variant: "enter", wide: true },
@@ -181,7 +202,11 @@ const variantClass = {
   enter: "bg-amber-500 text-white dark:text-bg hover:bg-amber-400 shadow-lg shadow-amber-500/20",
 };
 
-export const Keyboard = ({ handlePressedButton }: { handlePressedButton: (label: string | number) => void }): JSX.Element => {
+export const Keyboard = ({ handlePressedButton, variables = [], onVariable }: {
+  handlePressedButton: (label: string | number) => void
+  variables?: string[]
+  onVariable?: (name: string) => void
+}): JSX.Element => {
   const t = useTranslations("Editor.Piece.MoveNotation")
   // run / jump / sym / bounce / wrap / n / ; are notation tokens and stay untranslated; del and enter are key captions.
   const caption = (label: string | number) => (label === "del" || label === "enter" ? t(`keys.${label}`) : label)
@@ -202,6 +227,24 @@ export const Keyboard = ({ handlePressedButton }: { handlePressedButton: (label:
           {caption(tile.label)}
         </button>
       ))}
+      {variables.length > 0 && (
+        <div className="col-span-3 mt-2 space-y-2">
+          <p className="text-xs text-stone-500 dark:text-white/40 uppercase tracking-widest font-bold">{t("variablesLabel")}</p>
+          <div className="flex flex-wrap gap-2">
+            {variables.map((name) => (
+              <button
+                key={name}
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onVariable?.(name)}
+                className="h-12 px-4 rounded-xl text-base font-black font-mono bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20 hover:bg-sky-500/20 transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+              >
+                {name}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 };
