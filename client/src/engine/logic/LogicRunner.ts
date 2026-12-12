@@ -19,8 +19,12 @@ export class LogicRunner {
     // Effect executor for enqueueing effects
     private static effectExecutor: EffectExecutor | null = null;
 
-    static setEffectExecutor(executor: EffectExecutor) {
+    static setEffectExecutor(executor: EffectExecutor | null) {
         this.effectExecutor = executor;
+    }
+
+    static getEffectExecutor(): EffectExecutor | null {
+        return this.effectExecutor;
     }
 
     // "Ask user" prompts that are waiting on a player's answer. Keyed by a per-prompt id so
@@ -250,7 +254,7 @@ export class LogicRunner {
         const block = piece.logic.find((b: any) => b.instanceId === blockId);
         if (!block) return;
 
-        const vals = this.resolveSocketValues(piece, block.socketValues);
+        const vals = this.resolveSocketValues(piece, block.socketValues, context, board);
 
         switch (block.id) {
             case 'kill':
@@ -334,16 +338,35 @@ export class LogicRunner {
                 break;
 
             case 'win':
-                // Enqueue win effect
-                if (this.effectExecutor) {
-                    this.effectExecutor.enqueue(EffectFactory.win(
-                        piece.color as 'white' | 'black',
-                        'post-move'
-                    ));
-                }
+                // The board announces the win from these context flags once the logic has run
+                // (queueing a win effect as well would announce it twice).
                 context.gameWon = true;
                 context.winner = piece.color;
                 break;
+
+            case 'move': {
+                const step = this.moveStep(vals.direction, piece, context);
+                const distance = Number(vals.distance);
+                if (step && distance > 0) {
+                    // Wherever the piece is when its effects run: on the square it was just played to
+                    const where = typeof context.to === 'string' ? context.to : piece.position;
+                    const effect = EffectFactory.slide(
+                        where, step[0], step[1], distance,
+                        vals.edge === 'Fall off the board' ? 'fall' : 'stop',
+                        piece.id,
+                        'post-move'
+                    );
+                    if (this.effectExecutor) {
+                        this.effectExecutor.enqueue(effect);
+                    } else {
+                        // Not in the middle of a move (e.g. a turn trigger): do it right away
+                        const now = new EffectExecutor();
+                        now.enqueue(effect);
+                        now.processPhase('post-move', board);
+                    }
+                }
+                break;
+            }
 
             case 'tell-user':
                 board.triggerEffect('tell-user', piece.position, { message: vals.message || '' });
@@ -383,8 +406,66 @@ export class LogicRunner {
         }
     }
 
+    /**
+     * The (dx, dy) a "move" block pushes the piece along, or null when it cannot be told
+     * (e.g. "Move direction" outside of a move).
+     * Black's forward is towards rank 1, mirrored like in the move notation.
+     */
+    private static moveStep(direction: string, piece: Piece, context: any): [number, number] | null {
+        const forward = piece.color === 'black' ? -1 : 1;
+        switch (direction) {
+            case 'Forward': return [0, forward];
+            case 'Backward': return [0, -forward];
+            case 'Left': return [-1, 0];
+            case 'Right': return [1, 0];
+            case 'Reverse direction':
+            case 'Move direction':
+            default: {
+                const travel = this.travelDirection(context);
+                if (!travel) return null;
+                return direction === 'Reverse direction' ? [-travel[0], -travel[1]] : travel;
+            }
+        }
+    }
+
+    /**
+     * The direction the piece just travelled, as the smallest whole step on that line:
+     * a rook move of 3 squares along a file gives (0, 1), a bishop move gives (1, 1),
+     * a knight move repeats its jump.
+     */
+    private static travelDirection(context: any): [number, number] | null {
+        if (!context || typeof context.from !== 'string' || typeof context.to !== 'string') return null;
+        const [fromX, fromY] = toCoords(context.from);
+        const [toX, toY] = toCoords(context.to);
+        const dx = toX - fromX;
+        const dy = toY - fromY;
+        if (dx === 0 && dy === 0) return null;
+        const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+        const g = gcd(Math.abs(dx), Math.abs(dy));
+        return [dx / g, dy / g];
+    }
+
+    /**
+     * What is on the square one step beyond where the piece lands, in its direction of travel:
+     * "empty", "friend", "enemy" or "edge" (off the board, or a hole in it).
+     * Read through the built-in variable "ahead".
+     */
+    private static aheadState(piece: Piece, context: any, board: BoardClass): string {
+        const travel = this.travelDirection(context);
+        if (!travel || board.gridType !== 'square') return 'edge';
+        const [toX, toY] = toCoords(context.to);
+        const x = toX + travel[0];
+        const y = toY + travel[1];
+        if (x < 0 || y < 0 || x >= board.width || y >= board.height) return 'edge';
+        const square = toSquare([x, y], !String(context.to).includes(','));
+        if (!board.isActive(square)) return 'edge';
+        const there = board.getPiece(square);
+        if (!there || there.id === piece.id) return 'empty';
+        return there.color === piece.color ? 'friend' : 'enemy';
+    }
+
     // Resolves values from sockets, handling dynamic variables (dropped variables)
-    private static resolveSocketValues(piece: LogicPiece, socketValues: any): any {
+    private static resolveSocketValues(piece: LogicPiece, socketValues: any, context?: any, board?: BoardClass): any {
         const resolved: any = {};
         if (!socketValues) return resolved;
 
@@ -404,6 +485,8 @@ export class LogicRunner {
                     } else if (varName === 'y') {
                         const [, row] = toCoords(piece.position);
                         resolved[key] = row;
+                    } else if (varName === 'ahead' && context && board) {
+                        resolved[key] = this.aheadState(piece, context, board);
                     } else {
                         resolved[key] = piece.variables[varName] !== undefined ? piece.variables[varName] : 0;
                     }
