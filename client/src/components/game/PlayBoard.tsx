@@ -273,7 +273,10 @@ function createPieceFromData(id: string, type: string, color: string, position: 
             rules,
             logic
         );
-        if ((customProto as any).variables) (newPiece as any).variables = JSON.parse(JSON.stringify((customProto as any).variables));
+        // The project lists the variables' names. The piece needs an object of values: values set on
+        // the list itself would be lost as soon as the board is saved to the move history.
+        const declared: any[] = (customProto as any).variables || [];
+        (newPiece as any).variables = Object.fromEntries(declared.map(v => [v.name || v.id, 0]));
         (newPiece as any).isCustom = true;
         (newPiece as any).pixelsWhite = customProto.pixelsWhite;
         (newPiece as any).pixelsBlack = customProto.pixelsBlack;
@@ -461,6 +464,7 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
                 activeProject.gridType || 'square',
                 normalizedSquareLogic
             );
+            newBoard.pieceDefinitions = customPieces;
 
             const newGame = new Game(newBoard);
             setGame(newGame);
@@ -813,7 +817,7 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
             }
             const piece = createPieceFromData(pData.id, pData.type, pData.color, pData.position, activeProject.customPieces || []);
             if (pData.variables) {
-                (piece as any).variables = pData.variables;
+                (piece as any).variables = { ...pData.variables };
             }
             hydratedSquares[sq] = piece;
         });
@@ -828,6 +832,7 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
             activeProject.gridType || 'square',
             getNormalizedSquareLogic(activeProject)
         );
+        restoredBoard.pieceDefinitions = activeProject.customPieces || [];
 
         const restoredGame = new Game(restoredBoard);
         setGame(restoredGame);

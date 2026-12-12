@@ -206,3 +206,35 @@ test("tell-user and ask-user pieces can still move", async () => {
   assert.equal(occupied((await move(white, "a1", "a3")).boardState).a3, "white talker");
   assert.equal(occupied((await move(black, "h8", "h6")).boardState).h6, "black asker");
 });
+
+test("a clone block leaves new pieces behind", async () => {
+  // Takes a queen: a copy of itself where it came from, and an egg, which nobody placed, beside it
+  const alien = custom("alien", "on-captured", "clone", {
+    piece: "This piece",
+    where: "Where it came from",
+    side: "Same side",
+  });
+  alien.logic[0].socketValues = { by: "Queen" };
+  alien.logic[1].childId = "egg";
+  alien.logic.push({
+    instanceId: "egg",
+    type: "effect",
+    id: "clone",
+    socketValues: { piece: "egg", where: "Offset", right: 1, forward: 0, side: "Opponent" },
+  });
+  const egg = { type: "egg", name: "egg", moves: alien.moves, logic: [] };
+  const { white, move } = await startGame(
+    project(
+      { a1: ["white", "alien"], a3: ["black", "queen"], e1: ["white", "king"], e8: ["black", "king"] },
+      [alien, egg],
+    ),
+  );
+  const { boardState } = await move(white, "a1", "a3");
+  assert.deepEqual(occupied(boardState), {
+    a1: "white alien",
+    a3: "white alien",
+    b3: "black egg",
+    e1: "white king",
+    e8: "black king",
+  });
+});
