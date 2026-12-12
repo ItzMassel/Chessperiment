@@ -1,3 +1,4 @@
+import { socialMetadata, OG_IMAGES } from '@/lib/seo';
 import type { Metadata } from 'next';
 import { getTranslations } from 'next-intl/server';
 import FeaturesClient from './FeaturesClient';
@@ -20,12 +21,13 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
                 'x-default': `${siteUrl}/en/features`,
             },
         },
-        openGraph: {
+        ...socialMetadata({
+            locale,
+            path: '/features',
             title: t('title'),
             description: t('description'),
-            url: `${siteUrl}/${locale}/features`,
-            type: 'website',
-        },
+            image: OG_IMAGES.home,
+        }),
     };
 }
 

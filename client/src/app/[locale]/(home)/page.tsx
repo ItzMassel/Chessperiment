@@ -1,3 +1,4 @@
+import { socialMetadata, OG_IMAGES } from '@/lib/seo';
 import Btn from "./Buttons"
 import { getTranslations } from 'next-intl/server';
 import { HelpArticlesAll } from "@/components/help/HelpArticles";
@@ -20,26 +21,14 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
         'de': `${siteUrl}/de`
       },
     },
-    openGraph: {
+    ...socialMetadata({
+      locale,
+      path: '',
       title: t('title'),
       description: t('description'),
-      url: `${siteUrl}/${locale}`,
-      type: "website",
-      images: [
-        {
-          url: "/images/seo/og-home.png",
-          width: 1200,
-          height: 630,
-          type: "image/png"
-        }
-      ],
-    },
-    twitter: {
-      card: "summary_large_image",
-      title: t('title'),
-      description: t('description'),
-      images: ["/images/seo/twitter-image.png"],
-    },
+      image: OG_IMAGES.home,
+      twitterImage: '/images/seo/twitter-image.png',
+    }),
   };
 }
 
