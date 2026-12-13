@@ -1,3 +1,4 @@
+import { socialMetadata, ogImage } from '@/lib/seo';
 import { getTranslations } from 'next-intl/server';
 import PageClient from './PageClient';
 
@@ -15,19 +16,13 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
                 'x-default': 'https://chessperiment.app/en/editor',
             }
         },
-        openGraph: {
+        ...socialMetadata({
+            locale,
+            path: '/editor',
             title: t('title'),
             description: t('description'),
-            url: `https://chessperiment.app/${locale}/editor`,
-            type: "website",
-            images: [{ url: "/images/seo/og-editor.png", width: 1200, height: 630 }],
-        },
-        twitter: {
-            card: "summary_large_image",
-            title: t('title'),
-            description: t('description'),
-            images: ["/images/seo/twitter-image.png"],
-        },
+            image: ogImage('editor', locale),
+        }),
     };
 }
 

@@ -14,6 +14,7 @@ import { useAIToolRegistration } from '@/hooks/useAIToolRegistration';
 import { useTutorialOptional } from '@/components/tutorial';
 
 import { EditMode } from '@/types/editor';
+import { getStandardChessPieces } from '@/lib/standard-chess';
 
 interface PageClientProps {
     projectId: string;
@@ -182,17 +183,7 @@ export default function PageClient({ projectId }: PageClientProps) {
                 }
             }
 
-            if (preset === 'standard-chess') {
-                const backRow = ['Rook', 'Knight', 'Bishop', 'Queen', 'King', 'Bishop', 'Knight', 'Rook'];
-                backRow.forEach((type, x) => {
-                    pieces[`${x},0`] = { type, color: 'black' };
-                    pieces[`${x},7`] = { type, color: 'white' };
-                });
-                for (let x = 0; x < 8; x++) {
-                    pieces[`${x},1`] = { type: 'Pawn', color: 'black' };
-                    pieces[`${x},6`] = { type: 'Pawn', color: 'white' };
-                }
-            }
+            if (preset === 'standard-chess') pieces = getStandardChessPieces();
 
             await saveBoard({ rows, cols, activeSquares: squares, placedPieces: pieces, gridType: 'square' });
             setBoardKey(k => k + 1);

@@ -49,6 +49,11 @@ export default async function PrivacyPolicy({ params }: { params: Promise<{ loca
             </section>
 
             <section className={styles.section}>
+                <h2 className={styles.heading}>{t("hostingHeading")}</h2>
+                <p className={styles.text}>{t("hostingText")}</p>
+            </section>
+
+            <section className={styles.section}>
                 <h2 className={styles.heading}>{t("cookiesHeading")}</h2>
                 <h3 className={styles.subheading}>{t("sessionSubheading")}</h3>
                 <p className={styles.text}>{t("sessionText")}</p>
@@ -62,18 +67,23 @@ export default async function PrivacyPolicy({ params }: { params: Promise<{ loca
                 <p className={styles.text}>{t("emailText")}</p>
                 <h3 className={styles.subheading}>{t("googleSubheading")}</h3>
                 <p className={styles.text}>{t("googleText")}</p>
+                <h3 className={styles.subheading}>{t("legacySubheading")}</h3>
+                <p className={styles.text}>{t("legacyText")}</p>
                 <h3 className={styles.subheading}>{t("verificationSubheading")}</h3>
                 <p className={styles.text}>{t("verificationText")}</p>
             </section>
 
             <section className={styles.section}>
-                <h2 className={styles.heading}>{t("firebaseHeading")}</h2>
-                <h3 className={styles.subheading}>{t("firestoreSubheading")}</h3>
-                <p className={styles.text}>{t("firestoreText")}</p>
-                <h3 className={styles.subheading}>{t("firebaseStorageSubheading")}</h3>
-                <p className={styles.text}>{t("firebaseStorageText")}</p>
-                <h3 className={styles.subheading}>{t("dpfSubheading")}</h3>
-                <p className={styles.text}>{t("dpfText")}</p>
+                <h2 className={styles.heading}>{t("storageHeading")}</h2>
+                <h3 className={styles.subheading}>{t("databaseSubheading")}</h3>
+                <p className={styles.text}>{t("databaseText")}</p>
+                <h3 className={styles.subheading}>{t("uploadsSubheading")}</h3>
+                <p className={styles.text}>{t("uploadsText")}</p>
+            </section>
+
+            <section className={styles.section}>
+                <h2 className={styles.heading}>{t("analyticsHeading")}</h2>
+                <p className={styles.text}>{t("umamiText")}</p>
             </section>
 
             <section className={styles.section}>
@@ -93,8 +103,6 @@ export default async function PrivacyPolicy({ params }: { params: Promise<{ loca
                 <h2 className={styles.heading}>{t("emailHeading")}</h2>
                 <h3 className={styles.subheading}>{t("resendSubheading")}</h3>
                 <p className={styles.text}>{t("resendText")}</p>
-                <h3 className={styles.subheading}>{t("firebaseEmailSubheading")}</h3>
-                <p className={styles.text}>{t("firebaseEmailText")}</p>
             </section>
 
             <section className={styles.section}>
@@ -106,6 +114,8 @@ export default async function PrivacyPolicy({ params }: { params: Promise<{ loca
                 <h2 className={styles.heading}>{t("feedbackHeading")}</h2>
                 <h3 className={styles.subheading}>{t("communitySubheading")}</h3>
                 <p className={styles.text}>{t("communityText")}</p>
+                <h3 className={styles.subheading}>{t("reportSubheading")}</h3>
+                <p className={styles.text}>{t("reportText")}</p>
                 <h3 className={styles.subheading}>{t("surveySubheading")}</h3>
                 <p className={styles.text}>{t("surveyText")}</p>
             </section>

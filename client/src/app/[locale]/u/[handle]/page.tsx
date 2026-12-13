@@ -1,4 +1,6 @@
 import { notFound } from 'next/navigation';
+import { getTranslations } from 'next-intl/server';
+import { socialMetadata, SITE_URL } from '@/lib/seo';
 import { getCreatorProfileByHandle } from '@/app/actions/creator';
 import { getCreatorMarketplaceItems } from '@/lib/marketplace-data';
 import { User, Calendar } from 'lucide-react';
@@ -13,14 +15,20 @@ interface PageProps {
 }
 
 export async function generateMetadata({ params }: PageProps) {
-    const { handle } = await params;
+    const { handle, locale } = await params;
     const profile = await getCreatorProfileByHandle(`@${handle}`);
 
     if (!profile) return { title: 'Creator Not Found' };
 
+    const t = await getTranslations({ locale, namespace: 'SEO.Social' });
+    const title = t('creatorTitle', { creator: profile.handle });
+    const description = profile.bio || t('creatorDescription', { creator: profile.handle });
     return {
-        title: `${profile.handle} - Creator Profile`,
-        description: `Check out games and pieces by ${profile.handle} on chessperiment.`
+        title,
+        description,
+        alternates: { canonical: `${SITE_URL}/${locale}/u/${handle}` },
+        // The image comes from ./opengraph-image.tsx
+        ...socialMetadata({ locale, path: `/u/${handle}`, title, description }),
     };
 }
 

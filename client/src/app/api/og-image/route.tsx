@@ -10,7 +10,7 @@ export async function GET(req: NextRequest) {
 
         // Load custom font
         const fontData = await fetch(
-            new URL('/fonts/Rockwell Regular.otf', req.url)
+            new URL('/fonts/zilla-slab-700.ttf', req.url)
         ).then((res) => res.arrayBuffer());
 
         return new ImageResponse(
@@ -25,7 +25,7 @@ export async function GET(req: NextRequest) {
                         justifyContent: 'center',
                         backgroundColor: '#0a0a0a', // Dark background
                         color: '#f0f0f0', // Light text
-                        fontFamily: '"Rockwell"',
+                        fontFamily: '"Zilla Slab"',
                         position: 'relative',
                         overflow: 'hidden',
                     }}
@@ -82,8 +82,9 @@ export async function GET(req: NextRequest) {
                 height: 630,
                 fonts: [
                     {
-                        name: 'Rockwell',
+                        name: 'Zilla Slab',
                         data: fontData,
+                        weight: 700,
                         style: 'normal',
                     },
                 ],

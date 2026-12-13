@@ -1,3 +1,4 @@
+import { socialMetadata, ogImage } from '@/lib/seo';
 import { Link } from "@/i18n/navigation";
 import { useTranslations } from 'next-intl';
 import Image from 'next/image';
@@ -22,12 +23,13 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
                 'de': 'https://chessperiment.app/de/marketplace'
             }
         },
-        openGraph: {
+        ...socialMetadata({
+            locale,
+            path: '/marketplace',
             title: t('title'),
             description: t('description'),
-            url: `https://chessperiment.app/${locale}/marketplace`,
-            type: "website",
-        },
+            image: ogImage('home', locale),
+        }),
     };
 }
 

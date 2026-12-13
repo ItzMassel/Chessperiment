@@ -1,3 +1,4 @@
+import { socialMetadata, ogImage } from '@/lib/seo';
 import Btn from "./Buttons"
 import { getTranslations } from 'next-intl/server';
 import { HelpArticlesAll } from "@/components/help/HelpArticles";
@@ -20,26 +21,13 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
         'de': `${siteUrl}/de`
       },
     },
-    openGraph: {
+    ...socialMetadata({
+      locale,
+      path: '',
       title: t('title'),
       description: t('description'),
-      url: `${siteUrl}/${locale}`,
-      type: "website",
-      images: [
-        {
-          url: "/images/seo/og-home.png",
-          width: 1200,
-          height: 630,
-          type: "image/png"
-        }
-      ],
-    },
-    twitter: {
-      card: "summary_large_image",
-      title: t('title'),
-      description: t('description'),
-      images: ["/images/seo/twitter-image.png"],
-    },
+      image: ogImage('home', locale),
+    }),
   };
 }
 
@@ -101,7 +89,7 @@ export default async function Home({ params }: { params: Promise<{ locale: strin
           "Community Marketplace for sharing and downloading variants",
           "Free to use — no paywall"
         ],
-        "screenshot": `${siteUrl}/images/seo/og-home.png`
+        "screenshot": `${siteUrl}${ogImage('home', locale)}`
       }
     ]
   };

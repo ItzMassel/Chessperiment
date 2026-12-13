@@ -61,6 +61,7 @@ jobs:
 
             cd "$DIR/server"
             npm install
+            npm run build
 
             # Start or restart PM2 processes
             pm2 describe "pr-${PR_NUMBER}-frontend" > /dev/null 2>&1 \

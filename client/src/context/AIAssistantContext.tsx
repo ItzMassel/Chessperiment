@@ -17,6 +17,9 @@ interface AIAssistantContextType {
   authLoading: boolean;
   togglePanel: () => void;
   sendMessage: (content: string) => Promise<void>;
+  hasAIConsent: boolean;
+  grantAIConsent: () => void;
+  revokeAIConsent: () => void;
   registerToolHandler: (name: string, handler: ToolHandler) => void;
   unregisterToolHandler: (name: string) => void;
   clearMessages: () => void;
@@ -35,6 +38,16 @@ export function useAIAssistant() {
 /** Safe version that returns null when not inside AIAssistantProvider */
 export function useAIAssistantOptional() {
   return useContext(AIAssistantContext);
+}
+
+// Opt-in for sending chat content to the AI provider (GDPR Art. 6(1)(a)). Stored per browser.
+const AI_CONSENT_KEY = 'ai_consent_v1';
+
+function loadAIConsent(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return localStorage.getItem(AI_CONSENT_KEY) !== null;
+  } catch { return false; }
 }
 
 function getSessionKey(projectId: string, suffix: string) {
@@ -130,6 +143,7 @@ export function AIAssistantProvider({ projectId, children }: AIAssistantProvider
   const [isOpen, setIsOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [mounted, setMounted] = useState(false);
+  const [hasAIConsent, setHasAIConsent] = useState(false);
 
   const toolHandlers = useRef<ToolHandlerRegistry>(new Map());
   const projectRef = useRef(project);
@@ -145,6 +159,7 @@ export function AIAssistantProvider({ projectId, children }: AIAssistantProvider
   useEffect(() => {
     setMessages(loadMessages(projectId));
     setIsOpen(loadPanelOpen(projectId));
+    setHasAIConsent(loadAIConsent());
     setMounted(true);
   }, [projectId]);
 
@@ -165,6 +180,17 @@ export function AIAssistantProvider({ projectId, children }: AIAssistantProvider
 
   const togglePanel = useCallback(() => {
     setIsOpen(prev => !prev);
+  }, []);
+
+  const grantAIConsent = useCallback(() => {
+    try { localStorage.setItem(AI_CONSENT_KEY, new Date().toISOString()); } catch { /* ignore */ }
+    setHasAIConsent(true);
+  }, []);
+
+  const revokeAIConsent = useCallback(() => {
+    try { localStorage.removeItem(AI_CONSENT_KEY); } catch { /* ignore */ }
+    setHasAIConsent(false);
+    setMessages([]);
   }, []);
 
   const registerToolHandler = useCallback((name: string, handler: ToolHandler) => {
@@ -261,6 +287,7 @@ export function AIAssistantProvider({ projectId, children }: AIAssistantProvider
         { id: 'on-environment', type: 'trigger', label: 'onEnvironment', sockets: [{ id: 'condition', type: 'select', options: ['White Square', 'Black Square', 'Is Attacked'] }] },
         { id: 'on-var', type: 'trigger', label: 'onVar', sockets: [{ id: 'varName', type: 'text' }, { id: 'op', type: 'select', options: ['==', '!=', '>', '<', '>=', '<='] }, { id: 'value', type: 'text' }] },
         { id: 'cooldown', type: 'effect', label: 'cooldown', sockets: [{ id: 'duration', type: 'number' }, { id: 'unit', type: 'select', options: ['seconds', 'half-moves', 'full-moves'] }] },
+        { id: 'clone', type: 'effect', label: 'clone', sockets: [{ id: 'piece', type: 'select', options: ['This piece', 'Pawn', 'Knight', 'Bishop', 'Rook', 'Queen', 'a custom piece name'] }, { id: 'where', type: 'select', options: ['Where it came from', 'Offset'] }, { id: 'right', type: 'number' }, { id: 'forward', type: 'number' }, { id: 'side', type: 'select', options: ['Same side', 'Opponent'] }] },
         { id: 'transformation', type: 'effect', label: 'transformation', sockets: [{ id: 'target', type: 'select', options: ['Pawn', 'Knight', 'Bishop', 'Rook', 'Queen', 'King'] }] },
         { id: 'modify-var', type: 'effect', label: 'modVar', sockets: [{ id: 'varName', type: 'text' }, { id: 'op', type: 'select', options: ['+=', '-=', '='] }, { id: 'value', type: 'number' }] },
         { id: 'prevent', type: 'effect', label: 'prevent', sockets: [] },
@@ -440,6 +467,9 @@ export function AIAssistantProvider({ projectId, children }: AIAssistantProvider
 
     if (authLoading) return;
 
+    // Never send anything to the AI provider without the user's opt-in.
+    if (!hasAIConsent) return;
+
     if (!user) {
       setMessages(prev => [...prev, {
         id: uuidv4(),
@@ -483,6 +513,7 @@ export function AIAssistantProvider({ projectId, children }: AIAssistantProvider
           chatMessages: newMessages,
           projectId,
           currentPage,
+          aiConsent: true,
         }),
       });
 
@@ -506,7 +537,7 @@ export function AIAssistantProvider({ projectId, children }: AIAssistantProvider
       }]);
       setIsLoading(false);
     }
-  }, [isLoading, currentPage, projectId, connectToJobStream, user, authLoading]);
+  }, [isLoading, currentPage, projectId, connectToJobStream, user, authLoading, hasAIConsent]);
 
   return (
     <AIAssistantContext.Provider value={{
@@ -518,6 +549,9 @@ export function AIAssistantProvider({ projectId, children }: AIAssistantProvider
       authLoading,
       togglePanel,
       sendMessage,
+      hasAIConsent,
+      grantAIConsent,
+      revokeAIConsent,
       registerToolHandler,
       unregisterToolHandler,
       clearMessages,
