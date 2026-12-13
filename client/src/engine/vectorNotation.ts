@@ -3,16 +3,12 @@
 
 A piece's moves are plain objects, exactly as they are saved in its moves[]:
 
-  { kind: "run" | "jump", x: Amount, y: Amount, count?: Count, modifier?: "sym", bounce?: true, wrap?: true }
+  { kind: "run" | "jump", x: Amount, y: Amount, count?: Count, modifier?: "sym" }
 
   run     walks (x, y) per step, up to `count` steps ("n" = unlimited, missing = 1),
           and stops in front of the first piece in the way (enemies can be captured)
   jump    lands exactly on (x, y) and ignores whatever is in between
   sym     expands the move into all its mirrored / swapped variants (knight = jump(sym(2,1)))
-  bounce  a step that would leave the board is reflected off the edge instead, and the walk
-          carries on (a bishop that rebounds off the walls). A corner reflects both ways.
-  wrap    a step that leaves the board on the left or right comes back in on the other side
-          (a knight on a1 can reach h3). Takes the place of bounce for the sideways direction.
 
   Amount  x, y and count are a number, or { base, variable, sign? }: `base` plus (or, with
           sign -1, minus) the value of one of the piece's variables. The variables are the ones
@@ -42,8 +38,6 @@ export type Move = {
   y: Amount;
   count?: Count;
   modifier?: "sym";
-  bounce?: true;
-  wrap?: true;
 };
 /** The piece's variables (the ones its logic changes), read by variable counts. */
 export type Variables = Record<string, unknown>;
@@ -132,11 +126,10 @@ export function getLegalMoves(
 ): Coord[] {
   const found = new Map<string, Coord>();
   const forward = color === "black" ? -1 : 1;
-  const height = board.length;
 
   for (const move of moves.flatMap((m) => concreteMoves(m, variables))) {
-    let stepX = move.x as number;
-    let stepY = (move.y as number) * forward;
+    const stepX = move.x as number;
+    const stepY = (move.y as number) * forward;
     // A step of (0,0) never leaves the square; skip it so "n" cannot loop forever.
     if (stepX === 0 && stepY === 0) continue;
 
@@ -144,39 +137,17 @@ export function getLegalMoves(
 
     let x = from.x;
     let y = from.y;
-    // Rebounding and wrapping can walk in circles; stop once a square is reached the same way twice.
-    const visited = new Set<string>();
     for (let step = 1; step <= limit; step++) {
-      let nextX = x + stepX;
-      let nextY = y + stepY;
-      const width = board[y]?.length ?? 0;
-
-      if (move.wrap && width > 0) {
-        nextX = ((nextX % width) + width) % width;
-      } else if (move.bounce && (nextX < 0 || nextX >= width)) {
-        stepX = -stepX;
-        nextX = x + stepX;
-      }
-      if (move.bounce && (nextY < 0 || nextY >= height)) {
-        stepY = -stepY;
-        nextY = y + stepY;
-      }
-      x = nextX;
-      y = nextY;
+      x += stepX;
+      y += stepY;
 
       const row = board[y];
       if (!row || x < 0 || x >= row.length) break; // off the board
-      const key = `${x},${y},${stepX},${stepY}`;
-      if (visited.has(key)) break;
-      visited.add(key);
-
-      // The piece has left its own square, so a rebounding walk may pass over it
-      const atStart = x === from.x && y === from.y;
-      const cell = atStart ? null : row[x];
+      const cell = row[x];
       if (cell === BLOCKED) break; // hole in the board
       if (cell === color) break; // own piece
 
-      if (!atStart) found.set(`${x},${y}`, { x, y });
+      found.set(`${x},${y}`, { x, y });
       if (cell !== null) break; // enemy piece: capture, then stop
     }
   }

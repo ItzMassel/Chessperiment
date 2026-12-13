@@ -185,8 +185,6 @@ const tiles: Tile[] = [
   { id: "command-run", label: "run", variant: "command" },
   { id: "command-jump", label: "jump", variant: "command" },
   { id: "command-sym", label: "sym", variant: "command" },
-  { id: "command-bounce", label: "bounce", variant: "command" },
-  { id: "command-wrap", label: "wrap", variant: "command" },
   { id: "command-n", label: "n", variant: "command" },
   { id: "command-minus", label: "-", variant: "command" },
   { id: "command-semicolon", label: ";", variant: "command" },
@@ -208,7 +206,7 @@ export const Keyboard = ({ handlePressedButton, variables = [], onVariable }: {
   onVariable?: (name: string) => void
 }): JSX.Element => {
   const t = useTranslations("Editor.Piece.MoveNotation")
-  // run / jump / sym / bounce / wrap / n / ; are notation tokens and stay untranslated; del and enter are key captions.
+  // run / jump / sym / n / ; are notation tokens and stay untranslated; del and enter are key captions.
   const caption = (label: string | number) => (label === "del" || label === "enter" ? t(`keys.${label}`) : label)
   return (
     <div
