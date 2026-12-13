@@ -10,6 +10,7 @@ import { LocalProjectStore } from '@/lib/local-persistence';
 import { Loader2, ArrowLeft, Plus } from 'lucide-react';
 import Link from 'next/link';
 import { motion } from 'framer-motion';
+import { getStandardChessPieces } from '@/lib/standard-chess';
 
 export default function PageClient() {
     const t = useTranslations('Editor');
@@ -42,7 +43,8 @@ export default function PageClient() {
                     const c = i % formData.cols;
                     return `${c},${r}`;
                 }),
-                placedPieces: {},
+                // The standard setup only fits 8x8, other sizes start empty.
+                placedPieces: formData.rows === 8 && formData.cols === 8 ? getStandardChessPieces() : {},
                 isStarred: false,
                 customPieces: []
             };
