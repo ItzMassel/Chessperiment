@@ -5,9 +5,11 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "build": "esbuild engine-entry.js --bundle --platform=node --target=node18 --format=esm --outfile=build/engine.js --log-level=warning",
+    "test": "npm run build && node --test test/online.test.mjs",
+    "prestart": "npm run build",
     "start": "node new_server.js",
-    "dev": "nodemon new_server.js"
+    "dev": "nodemon --watch new_server.js --watch stockfish-pool.js --watch engine-entry.js --watch ../client/src/engine --watch ../client/src/lib/grid --ext js,ts --exec \"npm run build && node new_server.js\""
   },
   "engines": {
     "node": ">=14.8.0"
@@ -18,6 +20,7 @@
   "dependencies": {
     "chess.js": "^1.4.0",
     "cors": "^2.8.5",
+    "esbuild": "^0.28.2",
     "express": "^5.2.1",
     "redis": "^5.10.0",
     "socket.io": "^4.8.1",
@@ -28,6 +31,7 @@
     "@types/express": "^5.0.6",
     "@types/node": "^25.2.0",
     "nodemon": "^3.1.11",
+    "socket.io-client": "^4.8.4",
     "ts-node": "^10.9.2",
     "typescript": "^5.9.3"
   }

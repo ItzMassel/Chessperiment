@@ -1,3 +1,4 @@
+import { socialMetadata, ogImage } from '@/lib/seo';
 import { Link } from '@/i18n/navigation';
 import { getTranslations } from 'next-intl/server';
 import LobbyPage from "./LobbyPage"
@@ -6,27 +7,25 @@ import { GameHelp } from '@/components/help/HelpArticles';
 // app/game/page.tsx
 
 
-export async function generateMetadata({ params }: { params: Promise<{ locale: string }> }) {
+export async function generateMetadata({ params, searchParams }: {
+    params: Promise<{ locale: string }>;
+    searchParams: Promise<{ room?: string }>;
+}) {
     const { locale } = await params;
+    const { room } = await searchParams;
     const t = await getTranslations({ locale, namespace: 'SEO.Game' });
     return {
         title: t('title'),
         description: t('description'),
-        openGraph: {
+        ...socialMetadata({
+            locale,
+            // Shared room links keep their own URL.
+            path: room ? undefined : '/game',
             title: t('title'),
             description: t('description'),
-            url: `https://chessperiment.app/${locale}/game`,
-            siteName: 'chessperiment',
-            images: [{ url: '/images/seo/og-game.png', width: 1200, height: 630 }],
-            type: 'website',
-        },
-        twitter: {
-            card: 'summary_large_image',
-            title: t('title'),
-            description: t('description'),
-            images: ['/images/seo/twitter-image.png'],
-        },
-        alternates: {
+            image: ogImage('game', locale),
+        }),
+        alternates: room ? {} : {
             canonical: `https://chessperiment.app/${locale}/game`,
             languages: {
                 'en': 'https://chessperiment.app/en/game',

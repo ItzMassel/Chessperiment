@@ -7,7 +7,21 @@ import { SquareGrid } from '../lib/grid/SquareGrid';
 import { HexGrid } from '../lib/grid/HexGrid';
 import { SquareLogicRunner, SquareLogic } from './logic/SquareLogicRunner';
 import { BoardTopology } from './topology';
-import { EffectExecutor, EffectFactory } from './effects';
+import { EffectExecutor } from './effects';
+import { LogicRunner } from './logic/LogicRunner';
+
+/** A custom piece as the project stores it. */
+export interface PieceDefinition {
+    id?: string;
+    name?: string;
+    rules?: any;
+    moves?: any;
+    logic?: any;
+    pixelsWhite?: string[][];
+    pixelsBlack?: string[][];
+    imageWhite?: string;
+    imageBlack?: string;
+}
 
 export class BoardClass {
     private stateManager: BoardStateManager;
@@ -19,6 +33,10 @@ export class BoardClass {
     public squareLogic: Record<Square, SquareLogic> = {};
     private squareStates: Record<Square, SquareState> = {}; // Runtime square state
     public topology?: BoardTopology; // For serialization support
+    // The project's custom pieces, so that logic (clone) can put new ones on the board
+    public pieceDefinitions: PieceDefinition[] = [];
+    /** Set by the first "win" piece logic announces; the game server ends the game on it. */
+    public winner?: 'white' | 'black';
 
     constructor(initialPieces?: Record<Square, Piece | null>, activeSquares?: Square[], width: number = 8, height: number = 8, gridType: 'square' | 'hex' = 'square', squareLogic?: Record<Square, SquareLogic>) {
         this.width = width;
@@ -42,6 +60,7 @@ export class BoardClass {
     }
 
     triggerEffect(type: string, position: Square, params?: Record<string, any>) {
+        if (type === 'win') this.winner = this.winner || ((position as string) === 'white_win' ? 'white' : 'black');
         this.effectListeners.forEach(fn => fn({ type, position, params }));
     }
 
@@ -163,6 +182,28 @@ export class BoardClass {
         return allSquares;
     }
 
+    /** The custom piece called `type` (by name or id), else by name in any letter case. */
+    findPieceDefinition(type: string): PieceDefinition | undefined {
+        const lower = type.toLowerCase();
+        return this.pieceDefinitions.find(d => d.name === type || d.id === type)
+            || this.pieceDefinitions.find(d => d.name?.toLowerCase() === lower);
+    }
+
+    /** A new piece of a standard type or of one of the project's custom pieces. */
+    createPiece(id: string, type: string, color: 'white' | 'black', square: Square): Piece | null {
+        const definition = this.findPieceDefinition(type);
+        if (!definition) return Piece.createStandard(id, type, color, square);
+
+        const name = definition.name || type;
+        const piece = Piece.create(id, name, color, square, definition.rules || definition.moves || [], definition.logic || [], name);
+        if (piece instanceof CustomPiece) {
+            piece.pixelsWhite = definition.pixelsWhite;
+            piece.pixelsBlack = definition.pixelsBlack;
+            piece.image = color === 'white' ? definition.imageWhite : definition.imageBlack;
+        }
+        return piece;
+    }
+
     getPiece(square: Square): Piece | null {
         return this.stateManager.getPiece(square) as Piece | null;
     }
@@ -240,7 +281,28 @@ export class BoardClass {
         }
     }
 
+    /** The last move ended on another square than the one it was played to (a piece slid on). */
+    retargetLastMove(to: Square) {
+        this.stateManager.retargetLastMove(to);
+    }
+
+    /**
+     * Plays a move. Logic triggered by the move queues effects (kill, transform, explode, slide...)
+     * on an executor that belongs to this one move; they are run in order while the move is
+     * played, so the board is always changed through them and never halfway.
+     */
     movePiece(from: Square, to: Square, promotion?: string, force: boolean = false): boolean {
+        const executor = new EffectExecutor();
+        const previous = LogicRunner.getEffectExecutor();
+        LogicRunner.setEffectExecutor(executor);
+        try {
+            return this.performMove(from, to, promotion, force, executor);
+        } finally {
+            LogicRunner.setEffectExecutor(previous);
+        }
+    }
+
+    private performMove(from: Square, to: Square, promotion: string | undefined, force: boolean, executor: EffectExecutor): boolean {
         const piece = this.getPiece(from);
         if (piece) {
             this.saveSnapshot(); // Save state before any potential logic execution or move
@@ -268,22 +330,9 @@ export class BoardClass {
             let capturePrevented = false;
             let preventAction = 'Jump Back';
 
-            // Explosions set off by this move. They go off once the pieces have landed, centred
-            // on where the exploding piece ends up (anything but the mover sits on `to`).
-            const blasts: Array<{ radius: number, byMover: boolean, square?: Square }> = [];
-            const detonate = () => {
-                const executor = new EffectExecutor();
-                for (const { radius, byMover, square } of blasts) {
-                    const centre = square ?? (byMover ? pieceToMove.position : to);
-                    executor.enqueue(EffectFactory.explode(centre, radius, 'post-move'));
-                }
-                executor.processPhase('post-move', this);
-            };
-
             // Execute logic hooks BEFORE actually moving
             const moveContext = {
                 from, to,
-                blasts,
                 capturedPiece: isCapture ? destinationPiece : null,
                 prevented: false,
                 movePrevented: false,
@@ -317,11 +366,10 @@ export class BoardClass {
                     }
                 }
 
-                // A block on a passed square may already have killed the piece.
-                if (this.getPiece(from)) {
-                    (pieceToMove as any).executeLogic('on-move', moveContext, this);
-                    adoptTransformed();
-                }
+                (pieceToMove as any).executeLogic('on-move', moveContext, this);
+                executor.processPhase('on-move', this);
+
+                adoptTransformed();
 
                 if (moveContext.prevented || moveContext.movePrevented) {
                     movePrevented = true;
@@ -333,7 +381,6 @@ export class BoardClass {
             let commonContext: any = null;
             if (!movePrevented && isCapture && this.getPiece(from)) {
                 commonContext = {
-                    blasts,
                     attacker: pieceToMove,
                     capturedPiece: destinationPiece,
                     from, to,
@@ -360,7 +407,6 @@ export class BoardClass {
                         preventAction = commonContext.preventAction || preventAction;
                     }
                 }
-                adoptTransformed();
 
                 if (destinationPiece && (destinationPiece as any).isCustom) {
                     (destinationPiece as any).executeLogic('on-is-captured', commonContext, this);
@@ -383,12 +429,16 @@ export class BoardClass {
                 }
             }
 
+            // Effects queued by the capture triggers (an attacker that is killed, a piece that explodes...)
+            executor.processPhase('on-move', this);
+            adoptTransformed();
+
             // Logic killed the moving piece (or changed it while blocking the move): the move is spent.
             const killed = !this.getPiece(from);
             if (killed || ((movePrevented || capturePrevented) && this.getPiece(from) !== pieceToMove)) {
                 if (killed) this._leaveSquare(from, pieceToMove);
                 this.stateManager.addMoveToHistory(from, to, pieceToMove.id);
-                detonate();
+                executor.processPhase('blast', this);
                 return true;
             }
 
@@ -404,7 +454,7 @@ export class BoardClass {
                         pieceToMove.position = nearest;
                         pieceToMove.hasMoved = true;
                         this.stateManager.addMoveToHistory(from, nearest, pieceToMove.id);
-                        detonate();
+                        executor.processPhase('blast', this);
                         return true;
                     }
                     // Fall through to Jump Back if no free square found
@@ -425,7 +475,7 @@ export class BoardClass {
                     pieceToMove.hasMoved = true;
                     this.stateManager.addMoveToHistory(from, to, pieceToMove.id);
                     this.triggerEffect('share-square', to);
-                    detonate();
+                    executor.processPhase('blast', this);
                     return true;
                 }
 
@@ -453,15 +503,24 @@ export class BoardClass {
             this.stateManager.addMoveToHistory(from, to, pieceToMove.id);
             this._moveCastlingRook(from, to, pieceToMove, kingHadMoved);
 
+            // Effects that act on the piece once it has landed (a slide moves it on from `to`)
+            executor.processPhase('post-move', this);
+            executor.processPhase('blast', this);
+            // New pieces appear now, so the square the piece came from is free again
+            executor.processPhase('after-move', this);
+            // A piece that slid on, or fell off the board, is not on `to` any more
+            const landedOn = pieceToMove.position;
+            const stillOnBoard = this.getPiece(landedOn) === pieceToMove;
+
             // Execute Square Logic: on-step
             const squareCtx = {
                 piece: pieceToMove,
-                from, to,
+                from, to: landedOn,
                 movePrevented: false,
                 gameWon: false,
                 winner: null as string | null
             };
-            SquareLogicRunner.execute(to, 'on-step', squareCtx, this);
+            if (stillOnBoard) SquareLogicRunner.execute(landedOn, 'on-step', squareCtx, this);
             
             // Execute proximity logic for all squares that have it
             for (const s in this.squareLogic) {
@@ -472,21 +531,26 @@ export class BoardClass {
                 this.triggerEffect('win', squareCtx.winner === 'white' ? 'white_win' as any : 'black_win' as any);
             }
             
-            detonate();
-
             // Turn Lifecycle: Update all custom pieces for the player whose turn it is now
             const currentTurn = this.stateManager.turn;
             const allSquares = this.getSquares();
             for (const s in allSquares) {
                 const p = allSquares[s as Square];
-                // Skip pieces that an earlier one in this loop has blown up or replaced.
-                if (p && (p as any).isCustom && p.color === currentTurn && this.getPiece(s as Square) === p) {
+                if (p && (p as any).isCustom && p.color === currentTurn) {
                     (p as any).updateTurnState(this);
                 }
             }
 
             // Threat Detection
             this.checkThreats();
+
+            // Whatever the turn triggers (on-turn-start, on-var...) queued runs now
+            executor.processPhase('on-move', this);
+            executor.processPhase('post-move', this);
+            executor.processPhase('blast', this);
+            executor.processPhase('after-move', this);
+            executor.processPhase('end-of-turn', this);
+            executor.clear();
             
             return true;
         }
@@ -535,8 +599,7 @@ export class BoardClass {
                 // Find potential attackers
                 for (const attackerPos in squares) {
                     const attacker = squares[attackerPos as Square];
-                    if (this.getPiece(s as Square) !== piece) break; // its own logic removed it
-                    if (attacker && attacker.color === opponentColor && this.getPiece(attackerPos as Square) === attacker) {
+                    if (attacker && attacker.color === opponentColor) {
                         if (attacker.canAttack(s as Square, this)) {
                             (piece as any).executeLogic('on-threat', { attacker, square: s }, this);
                         }
@@ -588,6 +651,7 @@ export class BoardClass {
     clone(): BoardClass {
         const clonedBoard = new BoardClass(undefined, undefined, this.width, this.height, this.gridType);
         clonedBoard.stateManager = this.stateManager.clone();
+        clonedBoard.pieceDefinitions = this.pieceDefinitions;
         return clonedBoard;
     }
 

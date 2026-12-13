@@ -1,3 +1,4 @@
+import { socialMetadata, ogImage } from '@/lib/seo';
 import AnalyzePageClient from "./PageClient";
 import { getTranslations } from 'next-intl/server';
 import { SEOFooter } from "@/components/SEOFooter";
@@ -15,17 +16,13 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
                 'de': 'https://chessperiment.app/de/features/analyze'
             }
         },
-        openGraph: {
+        ...socialMetadata({
+            locale,
+            path: '/features/analyze',
             title: t('title'),
             description: t('description'),
-            url: "https://chessperiment.app/en/features/analyze",
-            type: "website",
-        },
-        twitter: {
-            card: "summary_large_image",
-            title: t('title'),
-            description: t('description'),
-        },
+            image: ogImage('home', locale),
+        }),
     };
 }
 

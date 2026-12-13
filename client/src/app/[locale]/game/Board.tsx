@@ -400,6 +400,7 @@ export default function Board({
       // Place pieces on the board
       const customPieceDefs = projectData.customPieces || [];
       const placedPieces = projectData.placedPieces || {};
+      board.pieceDefinitions = customPieceDefs;
 
       let validPieces = 0;
       for (const [square, pieceData] of Object.entries(placedPieces)) {

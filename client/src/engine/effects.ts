@@ -1,19 +1,21 @@
 import { Square } from './types';
 import type { BoardClass } from './board';
-import { Piece } from './piece';
+import { Piece, CustomPiece } from './piece';
 import { toCoords, toSquare } from './utils';
 
 /**
  * Effect phase - determines when effects execute during a turn.
+ * 'after-move' runs once everything that can still shift the moved piece is done.
+ * 'blast' is for explosions set off by a move: after the pieces landed, before new ones appear.
  */
-export type EffectPhase = 'pre-move' | 'on-move' | 'post-move' | 'end-of-turn';
+export type EffectPhase = 'pre-move' | 'on-move' | 'post-move' | 'blast' | 'after-move' | 'end-of-turn';
 
 /**
  * Effect - represents a state mutation to be executed.
  * ALL game state changes must flow through the effect system.
  */
 export interface Effect {
-    type: 'transform' | 'remove' | 'spawn' | 'move' | 'setSquareState' | 'addSquareTag' | 'removeSquareTag' | 'cancelMove' | 'win' | 'explode';
+    type: 'transform' | 'remove' | 'spawn' | 'clone' | 'move' | 'slide' | 'setSquareState' | 'addSquareTag' | 'removeSquareTag' | 'cancelMove' | 'win' | 'explode';
     phase: EffectPhase;
     target: Square | string; // Square or piece ID
     params: Record<string, any>;
@@ -74,10 +76,18 @@ export class EffectExecutor {
                 this.executeSpawn(effect, board);
                 break;
             
+            case 'clone':
+                this.executeClone(effect, board);
+                break;
+            
             case 'move':
                 this.executeMove(effect, board);
                 break;
             
+            case 'slide':
+                this.executeSlide(effect, board);
+                break;
+
             case 'setSquareState':
                 this.executeSetSquareState(effect, board);
                 break;
@@ -108,25 +118,30 @@ export class EffectExecutor {
         const { target, params } = effect;
         const { newType, newColor } = params;
         
-        // Target is a piece ID or a square. IDs are looked up first: hex piece IDs contain
-        // a comma too, so the two can't be told apart by their shape.
-        const found = Object.entries(board.getSquares()).find(([_, p]) => p?.id === target);
-        const square = (found ? found[0] : target) as Square;
-
+        // Target can be a square ("a1" or "0,0") or a piece ID. Every square of the board has an
+        // entry in getSquares(), even an empty one, so that tells the two apart.
+        const squares = board.getSquares();
+        let square: Square;
+        if (typeof target === 'string' && target in squares) {
+            square = target as Square;
+        } else {
+            const found = Object.entries(squares).find(([_, p]) => p?.id === target);
+            if (!found) return;
+            square = found[0] as Square;
+        }
+        
         const piece = board.getPiece(square);
         if (!piece) return;
         
         // Create new piece with same position
-        // Same ID: it is still the same piece on the board (the server does the same).
         const newPiece = Piece.create(
-            piece.id,
+            `${piece.id}_transformed`,
             newType || piece.type,
             newColor || piece.color,
             square
         );
         
         if (newPiece) {
-            newPiece.hasMoved = piece.hasMoved;
             board.setPiece(square, newPiece);
         }
     }
@@ -157,6 +172,63 @@ export class EffectExecutor {
         }
     }
 
+    /**
+     * Puts a new piece next to `source`, the piece whose logic asked for it: on `square`, or
+     * `offset` away from where `source` stands now. Nothing happens if that square is not free.
+     * A copy of the source keeps its variables but not its cooldown; another piece type starts
+     * fresh. Either way the new piece counts as already moved.
+     */
+    private executeClone(effect: Effect, board: BoardClass): void {
+        const { source, pieceType, sameSide, offset } = effect.params;
+        let square = effect.target as Square;
+
+        if (offset) {
+            if (board.gridType !== 'square') return;
+            // A transformation replaces the piece object, so look for where the piece is now.
+            // A captured piece is gone, and counts from where it stood.
+            const current = Object.values(board.getSquares())
+                .find(p => p && (p.id === source.id || p.id === `${source.id}_transformed`));
+            const origin: Square = (current || source).position;
+            const [x, y] = toCoords(origin);
+            const toX = x + offset.dx;
+            const toY = y + offset.dy;
+            if (toX < 0 || toY < 0 || toX >= board.width || toY >= board.height) return;
+            square = toSquare([toX, toY], !origin.includes(','));
+        }
+
+        if (!square || !board.isActive(square)) return;
+        if (board.getPiece(square) || board.getSharedPieces(square).length > 0) return;
+        if (board.getSquareState(square).disabled) return;
+
+        const color = sameSide ? source.color : (source.color === 'white' ? 'black' : 'white');
+        // Built from the move number and square, so replaying a move gives the same id
+        const id = `${source.id}_clone_${board.getHistory().length}_${square}`;
+
+        let piece: Piece | null;
+        if (pieceType === 'This piece') {
+            piece = source.clone() as Piece;
+            piece.id = id;
+            piece.color = color;
+            if (piece instanceof CustomPiece) {
+                const variables = { ...piece.variables };
+                delete variables.cooldown;
+                piece.variables = variables;
+                // The picture depends on the side
+                const definition = board.findPieceDefinition(piece.type) || board.findPieceDefinition(piece.name);
+                if (definition && color !== source.color) {
+                    piece.image = color === 'white' ? definition.imageWhite : definition.imageBlack;
+                }
+            }
+        } else {
+            piece = board.createPiece(id, pieceType, color, square);
+        }
+        if (!piece) return;
+
+        piece.position = square;
+        piece.hasMoved = true;
+        board.setPiece(square, piece);
+    }
+
     private executeMove(effect: Effect, board: BoardClass): void {
         const { from, to } = effect.params;
         const piece = board.getPiece(from as Square);
@@ -167,6 +239,62 @@ export class EffectExecutor {
         board.setPiece(from as Square, null);
         piece.position = to as Square;
         piece.hasMoved = true;
+    }
+
+    /**
+     * Pushes the piece standing on `target` up to `distance` squares along (dx, dy), one square
+     * at a time. It stops in front of another piece or a disabled square and never captures.
+     * At the edge of the board it either stops too or, with edge "fall", slides off and is removed.
+     */
+    private executeSlide(effect: Effect, board: BoardClass): void {
+        const start = effect.target as Square;
+        const { dx, dy, distance, edge, pieceId } = effect.params;
+        const piece = board.getPiece(start);
+
+        // Only the piece that asked to slide moves (it may have been captured in the meantime)
+        if (!piece || (pieceId && piece.id !== pieceId)) return;
+        // Sliding follows straight lines of a square grid
+        if (board.gridType !== 'square') return;
+        const stepX = Number(dx) || 0;
+        const stepY = Number(dy) || 0;
+        if (stepX === 0 && stepY === 0) return;
+
+        const useAlgebraic = !start.includes(',');
+        let [x, y] = toCoords(start);
+        let landed = start;
+        let fell = false;
+
+        const steps = Math.max(0, Math.floor(Number(distance) || 0));
+        for (let i = 0; i < steps; i++) {
+            const nextX = x + stepX;
+            const nextY = y + stepY;
+            const inside = nextX >= 0 && nextY >= 0 && nextX < board.width && nextY < board.height
+                && board.isActive(toSquare([nextX, nextY], useAlgebraic));
+            if (!inside) {
+                fell = edge === 'fall';
+                break;
+            }
+
+            const next = toSquare([nextX, nextY], useAlgebraic);
+            if (board.getPiece(next) || board.getSharedPieces(next).length > 0) break;
+            if (board.getSquareState(next).disabled) break;
+
+            x = nextX;
+            y = nextY;
+            landed = next;
+        }
+
+        if (landed !== start) {
+            board.setPiece(start, null);
+            board.setPiece(landed, piece);
+            piece.position = landed;
+            board.retargetLastMove(landed);
+        }
+
+        if (fell) {
+            board.setPiece(landed, null);
+            board.triggerEffect('kill', landed);
+        }
     }
 
     private executeSetSquareState(effect: Effect, board: BoardClass): void {
@@ -214,8 +342,15 @@ export class EffectExecutor {
     }
 
     private executeExplode(effect: Effect, board: BoardClass): void {
-        const square = effect.target as Square;
-        const { radius } = effect.params;
+        const { radius, source } = effect.params;
+        let square = effect.target as Square;
+        if (source) {
+            // A transformation replaces the piece object, so look for where the piece is now.
+            // A captured piece is gone, and counts from where it stood.
+            const current = Object.values(board.getSquares())
+                .find(p => p && (p.id === source.id || p.id === `${source.id}_transformed`));
+            square = (current || source).position;
+        }
         const r = Number(radius) || 0;
         
         const [targetCol, targetRow] = toCoords(square);
@@ -298,6 +433,19 @@ export class EffectFactory {
     }
 
     /**
+     * Add a new piece for `source`: a copy of it ('This piece') or one of another type,
+     * on `square` or, with `offset`, that far from where `source` ends up.
+     */
+    static clone(source: Piece, pieceType: string, sameSide: boolean, square: Square, offset?: { dx: number, dy: number }, phase: EffectPhase = 'after-move'): Effect {
+        return {
+            type: 'clone',
+            phase,
+            target: square,
+            params: { source, pieceType, sameSide, offset }
+        };
+    }
+
+    /**
      * Move a piece from one square to another.
      */
     static move(from: Square, to: Square, phase: EffectPhase = 'on-move'): Effect {
@@ -306,6 +454,19 @@ export class EffectFactory {
             phase,
             target: from,
             params: { from, to }
+        };
+    }
+
+    /**
+     * Slide the piece standing on `square` along (dx, dy), up to `distance` squares.
+     * `edge` is "fall" (slides off the board and is removed) or "stop".
+     */
+    static slide(square: Square, dx: number, dy: number, distance: number, edge: 'fall' | 'stop' = 'stop', pieceId?: string, phase: EffectPhase = 'post-move'): Effect {
+        return {
+            type: 'slide',
+            phase,
+            target: square,
+            params: { dx, dy, distance, edge, pieceId }
         };
     }
 
@@ -372,12 +533,12 @@ export class EffectFactory {
     /**
      * Explode all pieces within a radius.
      */
-    static explode(square: Square, radius: number, phase: EffectPhase = 'on-move'): Effect {
+    static explode(square: Square, radius: number, phase: EffectPhase = 'on-move', source?: Piece): Effect {
         return {
             type: 'explode',
             phase,
             target: square,
-            params: { radius }
+            params: { radius, source }
         };
     }
 }

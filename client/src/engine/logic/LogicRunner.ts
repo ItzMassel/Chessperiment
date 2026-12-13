@@ -1,7 +1,7 @@
 import { BoardClass } from '../board';
 import { Piece } from '../piece';
 import { toCoords, toSquare } from '../utils';
-import { Effect, EffectFactory, EffectExecutor } from '../effects';
+import { EffectFactory, EffectExecutor, type Effect } from '../effects';
 
 interface LogicPiece extends Piece {
     logic: any[];
@@ -19,45 +19,56 @@ export class LogicRunner {
     // Effect executor for enqueueing effects
     private static effectExecutor: EffectExecutor | null = null;
 
-    static setEffectExecutor(executor: EffectExecutor) {
+    static setEffectExecutor(executor: EffectExecutor | null) {
         this.effectExecutor = executor;
     }
 
-    // "Ask user" prompts that are waiting on a player's answer. Keyed by a per-prompt id so
-    // the remainder of a block chain can be resumed once the UI reports back which option
-    // was picked (see the 'ask-user' case in runBlock and answerUser() below).
-    private static pendingAsks: Map<string, { piece: LogicPiece, childId: string | undefined, context: any, board: BoardClass }> = new Map();
+    static getEffectExecutor(): EffectExecutor | null {
+        return this.effectExecutor;
+    }
+
+    // "Ask user" prompts that are waiting on a player's answer, kept per board: the simulated
+    // boards of the legality check ask too, and the game server runs many rooms at once. The id
+    // names the piece and the block, so the server and both browsers arrive at the same one.
+    private static pendingAsks = new WeakMap<BoardClass, Map<string, { piece: LogicPiece, childId: string | undefined, context: any }>>();
 
     /**
      * Resume a block chain that was paused on an 'ask-user' block, now that the player
      * has picked an answer. Stores the answer in the piece's `answer` variable and
      * continues executing the rest of the chain from where it left off.
+     * Returns false if the board has no such question open.
      */
-    static answerUser(askId: string, answer: string) {
-        const pending = this.pendingAsks.get(askId);
-        if (!pending) return;
-        this.pendingAsks.delete(askId);
+    static answerUser(board: BoardClass, askId: string, answer: string): boolean {
+        const pending = this.pendingAsks.get(board)?.get(askId);
+        if (!pending) return false;
+        this.pendingAsks.get(board)!.delete(askId);
 
         pending.piece.variables['answer'] = answer;
-        // The move that asked is long over, so an explosion now goes off right away.
-        pending.context.blasts = undefined;
+        // The move that asked is long over, so nothing waits for it to land any more.
+        pending.context.duringMove = false;
+        pending.context.to = undefined;
 
         if (pending.childId) {
-            this.runBlock(pending.piece, pending.childId, pending.context, pending.board);
+            this.runBlock(pending.piece, pending.childId, pending.context, board);
         }
+        return true;
     }
 
-    // Effects are applied right away, so the move that fired the trigger sees the result. Each
-    // gets its own executor, so nothing from a simulated board can leak into the real one.
-    private static applyNow(effect: Effect, board: BoardClass) {
-        const executor = new EffectExecutor();
-        executor.enqueue(effect);
-        executor.processPhase(effect.phase, board);
+    // Queued with the rest of the move's effects, or applied right away outside of a move
+    // (e.g. after "ask user").
+    private static runEffect(effect: Effect, board: BoardClass) {
+        if (this.effectExecutor) {
+            this.effectExecutor.enqueue(effect);
+        } else {
+            const now = new EffectExecutor();
+            now.enqueue(effect);
+            now.processPhase(effect.phase, board);
+        }
     }
 
     // What a trigger fired by another block needs to know about the move in progress.
     private static followUpContext(context: any) {
-        return { attacker: context.attacker, blasts: context.blasts };
+        return { attacker: context.attacker, duringMove: context.duringMove || context.to !== undefined };
     }
 
     static execute(piece: LogicPiece, triggerType: string, context: any, board: BoardClass, effectExecutor?: EffectExecutor) {
@@ -265,14 +276,14 @@ export class LogicRunner {
         const block = piece.logic.find((b: any) => b.instanceId === blockId);
         if (!block) return;
 
-        const vals = this.resolveSocketValues(piece, block.socketValues);
+        const vals = this.resolveSocketValues(piece, block.socketValues, context, board);
 
         switch (block.id) {
             case 'kill': {
                 const target = vals.target === 'Attacker' ? context.attacker : piece;
                 // A piece that already left the board must not take down whatever stands there now.
                 if (target && board.getPiece(target.position)?.id === target.id) {
-                    this.applyNow(EffectFactory.remove(target.position, 'on-move'), board);
+                    this.runEffect(EffectFactory.remove(target.position, 'on-move'), board);
 
                     // Killing the moving piece cancels its move. A piece that kills itself
                     // while being captured must not block the capture.
@@ -286,7 +297,7 @@ export class LogicRunner {
 
             case 'transformation':
                 if (vals.target) {
-                    this.applyNow(EffectFactory.transform(piece.id, vals.target, 'on-move', piece.color), board);
+                    this.runEffect(EffectFactory.transform(piece.id, vals.target, 'on-move', piece.color), board);
                 }
                 break;
 
@@ -321,16 +332,14 @@ export class LogicRunner {
             case 'explode':
                 if (vals.radius !== undefined) {
                     const radius = Number(vals.radius) || 0;
-                    if (context.blasts) {
-                        // Set off by a move: it goes off once the pieces have landed (see movePiece).
-                        context.blasts.push({
-                            radius,
-                            byMover: piece.id === (context.attacker ?? piece).id,
-                            square: context.intermediateSquare ? context.to : undefined
-                        });
-                    } else {
-                        this.applyNow(EffectFactory.explode(piece.position, radius, 'on-move'), board);
-                    }
+                    // Set off by a move, it goes off once the pieces have landed, centred on where
+                    // this piece is by then. On a passed square it is centred on that square.
+                    const effect = context.intermediateSquare
+                        ? EffectFactory.explode(context.to, radius, 'blast')
+                        : context.to !== undefined || context.duringMove
+                            ? EffectFactory.explode(piece.position, radius, 'blast', piece)
+                            : EffectFactory.explode(piece.position, radius, 'on-move');
+                    this.runEffect(effect, board);
                 }
                 break;
 
@@ -349,8 +358,67 @@ export class LogicRunner {
 
             case 'win':
                 // Announced right away: a win can come from any trigger, not only from a move.
-                this.applyNow(EffectFactory.win(piece.color as 'white' | 'black', 'post-move'), board);
+                board.triggerEffect('win', (piece.color === 'white' ? 'white_win' : 'black_win') as any);
                 break;
+
+            case 'move': {
+                const step = this.moveStep(vals.direction, piece, context);
+                const distance = Number(vals.distance);
+                if (step && distance > 0) {
+                    // Wherever the piece is when its effects run: on the square it was just played to
+                    const where = typeof context.to === 'string' ? context.to : piece.position;
+                    const effect = EffectFactory.slide(
+                        where, step[0], step[1], distance,
+                        vals.edge === 'Fall off the board' ? 'fall' : 'stop',
+                        piece.id,
+                        'post-move'
+                    );
+                    if (this.effectExecutor) {
+                        this.effectExecutor.enqueue(effect);
+                    } else {
+                        // Not in the middle of a move (e.g. a turn trigger): do it right away
+                        const now = new EffectExecutor();
+                        now.enqueue(effect);
+                        now.processPhase('post-move', board);
+                    }
+                }
+                break;
+            }
+
+            case 'clone': {
+                // A king that copies itself would leave a second king that check ignores
+                if (piece.type.toLowerCase() === 'king') break;
+
+                let square = '';
+                let offset: { dx: number, dy: number } | undefined;
+                if (vals.where === 'Offset') {
+                    // Black's forward is towards rank 1; right is the board's right for both colours
+                    const forward = piece.color === 'black' ? -1 : 1;
+                    offset = {
+                        dx: Math.trunc(Number(vals.right) || 0),
+                        dy: Math.trunc(Number(vals.forward) || 0) * forward
+                    };
+                } else {
+                    // Only the piece that is moving has a square it came from (the victim of a
+                    // capture sees the attacker's)
+                    const isMover = !context.attacker || context.attacker.id === piece.id;
+                    if (!isMover || typeof context.from !== 'string') break;
+                    square = context.from;
+                }
+
+                const effect = EffectFactory.clone(
+                    piece, vals.piece || 'This piece', vals.side !== 'Opponent', square, offset
+                );
+                if (this.effectExecutor) {
+                    this.effectExecutor.enqueue(effect);
+                } else {
+                    // Not in the middle of a move (e.g. after "ask user"): do it right away
+                    const now = new EffectExecutor();
+                    now.enqueue(effect);
+                    now.processPhase('after-move', board);
+                }
+                break;
+            }
 
             case 'tell-user':
                 board.triggerEffect('tell-user', piece.position, { message: vals.message || '' });
@@ -370,11 +438,13 @@ export class LogicRunner {
                     .split(',')
                     .map((o: string) => o.trim())
                     .filter(Boolean);
-                const askId = `ask_${piece.id}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+                const askId = `ask_${piece.id}_${block.instanceId}`;
 
-                this.pendingAsks.set(askId, { piece, childId: block.childId, context, board });
+                const asks = this.pendingAsks.get(board) ?? new Map();
+                this.pendingAsks.set(board, asks.set(askId, { piece, childId: block.childId, context }));
                 board.triggerEffect('ask-user', piece.position, {
                     id: askId,
+                    color: piece.color,
                     question: vals.question || '',
                     options
                 });
@@ -390,8 +460,66 @@ export class LogicRunner {
         }
     }
 
+    /**
+     * The (dx, dy) a "move" block pushes the piece along, or null when it cannot be told
+     * (e.g. "Move direction" outside of a move).
+     * Black's forward is towards rank 1, mirrored like in the move notation.
+     */
+    private static moveStep(direction: string, piece: Piece, context: any): [number, number] | null {
+        const forward = piece.color === 'black' ? -1 : 1;
+        switch (direction) {
+            case 'Forward': return [0, forward];
+            case 'Backward': return [0, -forward];
+            case 'Left': return [-1, 0];
+            case 'Right': return [1, 0];
+            case 'Reverse direction':
+            case 'Move direction':
+            default: {
+                const travel = this.travelDirection(context);
+                if (!travel) return null;
+                return direction === 'Reverse direction' ? [-travel[0], -travel[1]] : travel;
+            }
+        }
+    }
+
+    /**
+     * The direction the piece just travelled, as the smallest whole step on that line:
+     * a rook move of 3 squares along a file gives (0, 1), a bishop move gives (1, 1),
+     * a knight move repeats its jump.
+     */
+    private static travelDirection(context: any): [number, number] | null {
+        if (!context || typeof context.from !== 'string' || typeof context.to !== 'string') return null;
+        const [fromX, fromY] = toCoords(context.from);
+        const [toX, toY] = toCoords(context.to);
+        const dx = toX - fromX;
+        const dy = toY - fromY;
+        if (dx === 0 && dy === 0) return null;
+        const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+        const g = gcd(Math.abs(dx), Math.abs(dy));
+        return [dx / g, dy / g];
+    }
+
+    /**
+     * What is on the square one step beyond where the piece lands, in its direction of travel:
+     * "empty", "friend", "enemy" or "edge" (off the board, or a hole in it).
+     * Read through the built-in variable "ahead".
+     */
+    private static aheadState(piece: Piece, context: any, board: BoardClass): string {
+        const travel = this.travelDirection(context);
+        if (!travel || board.gridType !== 'square') return 'edge';
+        const [toX, toY] = toCoords(context.to);
+        const x = toX + travel[0];
+        const y = toY + travel[1];
+        if (x < 0 || y < 0 || x >= board.width || y >= board.height) return 'edge';
+        const square = toSquare([x, y], !String(context.to).includes(','));
+        if (!board.isActive(square)) return 'edge';
+        const there = board.getPiece(square);
+        if (!there || there.id === piece.id) return 'empty';
+        return there.color === piece.color ? 'friend' : 'enemy';
+    }
+
     // Resolves values from sockets, handling dynamic variables (dropped variables)
-    private static resolveSocketValues(piece: LogicPiece, socketValues: any): any {
+    private static resolveSocketValues(piece: LogicPiece, socketValues: any, context?: any, board?: BoardClass): any {
         const resolved: any = {};
         if (!socketValues) return resolved;
 
@@ -411,6 +539,8 @@ export class LogicRunner {
                     } else if (varName === 'y') {
                         const [, row] = toCoords(piece.position);
                         resolved[key] = row;
+                    } else if (varName === 'ahead' && context && board) {
+                        resolved[key] = this.aheadState(piece, context, board);
                     } else {
                         resolved[key] = piece.variables[varName] !== undefined ? piece.variables[varName] : 0;
                     }
