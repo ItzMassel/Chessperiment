@@ -1,6 +1,6 @@
 "use client";
 import React, { useState, useEffect } from 'react';
-import { Save, Plus, Trash2, Undo2, Redo2, Type, Box, Loader2, Palette, ChevronDown, Check, Move, RefreshCw, HelpCircle, Code2, BookOpen, Play } from 'lucide-react';
+import { Save, Plus, Trash2, Undo2, Redo2, Type, Box, Loader2, Palette, ChevronDown, Check, RefreshCw, HelpCircle, Code2, BookOpen, Play } from 'lucide-react';
 import { useTranslations, useLocale } from 'next-intl';
 import { PieceSet, CustomPiece } from '@/types/firestore';
 import PieceRenderer from '@/components/game/PieceRenderer';
@@ -24,7 +24,6 @@ interface PieceEditorSidebarProps {
     setCurrentColor: (color: 'white' | 'black') => void;
     projectId?: string;
     mode: 'design' | 'moves';
-    setMode: (mode: 'design' | 'moves') => void;
     undo: () => void;
     redo: () => void;
     canUndo: boolean;
@@ -51,7 +50,6 @@ export default function PieceEditorSidebar({
     currentColor,
     setCurrentColor,
     mode,
-    setMode,
     undo,
     redo,
     canUndo,
@@ -200,29 +198,6 @@ export default function PieceEditorSidebar({
                         {showTestBoard ? 'Close Test Board' : 'Test Movement'}
                     </button>
                 )}
-            </div>
-
-            {/* Mode Toggle (Design vs Moves) */}
-            <div className="bg-stone-100 dark:bg-white/5 p-1.5 rounded-2xl border border-stone-200 dark:border-white/10 flex gap-1 shadow-inner mb-6 shrink-0">
-                <button
-                    onClick={() => setMode('design')}
-                    className={`flex-1 py-3 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all duration-300 flex items-center justify-center gap-2 ${mode === 'design'
-                        ? 'bg-amber-500 text-white dark:text-bg shadow-md'
-                        : 'text-stone-500 dark:text-white/20 hover:text-stone-700 dark:hover:text-white'
-                        }`}
-                >
-                    <Palette size={14} /> {t('design')}
-                </button>
-                <button
-                    data-tutorial-target="mode-toggle-moves"
-                    onClick={() => setMode('moves')}
-                    className={`flex-1 py-3 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all duration-300 flex items-center justify-center gap-2 ${mode === 'moves'
-                        ? 'bg-amber-500 text-white dark:text-bg shadow-md'
-                        : 'text-stone-500 dark:text-white/20 hover:text-stone-700 dark:hover:text-white'
-                        }`}
-                >
-                    <Move size={14} /> {t('moves')}
-                </button>
             </div>
 
             {/* Load Preset Dropdown */}

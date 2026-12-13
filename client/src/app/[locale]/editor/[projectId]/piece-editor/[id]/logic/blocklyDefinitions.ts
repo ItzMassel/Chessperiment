@@ -4,7 +4,9 @@ import 'blockly/blocks'; // Registers core blocks: math_number, text, variables_
 // Variable names that every piece has built in. They aren't stored in the piece's
 // custom-variable list (that's only user-created ones), but they still need to exist
 // as workspace variables so FieldVariable / variables_get can reference them.
-export const PRESET_VARIABLES = ['x', 'y', 'answer'];
+// "ahead" is read-only: what is on the square beyond the one this piece moves to, in its
+// direction of travel ("empty", "friend", "enemy" or "edge"). Compare it in an if block.
+export const PRESET_VARIABLES = ['x', 'y', 'answer', 'ahead'];
 
 const PIECE_TYPE_OPTIONS = ['Any', 'Pawn', 'Knight', 'Bishop', 'Rook', 'Queen', 'King'];
 
@@ -22,6 +24,15 @@ function byFieldOptions(): [string, string][] {
     return [...PIECE_TYPE_OPTIONS, ...extra].map(o => [o, o]);
 }
 
+// What the clone block can create: the piece itself, a standard type or a custom piece. No King:
+// check only tracks one king per side.
+function cloneFieldOptions(): [string, string][] {
+    return [
+        ['This piece', 'This piece'],
+        ...byFieldOptions().filter(([, value]) => value !== 'Any' && value !== 'King')
+    ];
+}
+
 export type SocketKind = 'select' | 'text' | 'variable' | 'value-number' | 'value-text';
 
 export interface PieceSocketSchema {
@@ -30,6 +41,10 @@ export interface PieceSocketSchema {
     label?: string;
     options?: string[];
     dynamicByOptions?: boolean;
+    // Options that depend on the project's custom pieces, used instead of `options`
+    menu?: () => [string, string][];
+    // Only shown while the block's field `showWhen.id` has the value `showWhen.value`
+    showWhen?: { id: string, value: string };
     defaultValue?: string | number;
 }
 
@@ -89,6 +104,24 @@ export const PIECE_BLOCK_SCHEMA: Record<string, PieceBlockSchema> = {
             { id: 'value', kind: 'value-number', defaultValue: 0 }
         ]
     },
+    'move': {
+        isTrigger: false, hasNext: true,
+        sockets: [
+            { id: 'direction', kind: 'select', label: 'toward', options: ['Move direction', 'Reverse direction', 'Forward', 'Backward', 'Left', 'Right'] },
+            { id: 'distance', kind: 'value-number', label: 'by', defaultValue: 1 },
+            { id: 'edge', kind: 'select', label: 'squares, at the edge', options: ['Fall off the board', 'Stop at the edge'] }
+        ]
+    },
+    'clone': {
+        isTrigger: false, hasNext: true,
+        sockets: [
+            { id: 'piece', kind: 'select', menu: cloneFieldOptions },
+            { id: 'where', kind: 'select', label: 'at', options: ['Where it came from', 'Offset'] },
+            { id: 'right', kind: 'value-number', label: 'right', defaultValue: 0, showWhen: { id: 'where', value: 'Offset' } },
+            { id: 'forward', kind: 'value-number', label: 'forward', defaultValue: 1, showWhen: { id: 'where', value: 'Offset' } },
+            { id: 'side', kind: 'select', label: 'for', options: ['Same side', 'Opponent'] }
+        ]
+    },
     'kill': {
         isTrigger: false, hasNext: false,
         sockets: [{ id: 'target', kind: 'select', label: 'Target', options: ['Selected Piece', 'Attacker'] }]
@@ -123,6 +156,21 @@ export const PIECE_BLOCK_SCHEMA: Record<string, PieceBlockSchema> = {
     }
 };
 
+/** Shows the sockets that only apply while `fieldId` has the value `value`, hides them otherwise. */
+function toggleSockets(block: Blockly.Block, schema: PieceBlockSchema, fieldId: string, value: string) {
+    let changed = false;
+    schema.sockets.forEach(socket => {
+        if (socket.showWhen?.id !== fieldId) return;
+        const input = block.getInput(socket.id);
+        const visible = socket.showWhen.value === value;
+        if (input && input.isVisible() !== visible) {
+            input.setVisible(visible);
+            changed = true;
+        }
+    });
+    if (changed && (block as Blockly.BlockSvg).rendered) (block as Blockly.BlockSvg).queueRender();
+}
+
 function initPieceBlock(block: Blockly.Block, type: string, schema: PieceBlockSchema) {
     // Built as a sequence of inputs in socket declaration order (switching to a fresh
     // input whenever a value socket needs its own connection), then laid out inline so
@@ -134,8 +182,9 @@ function initPieceBlock(block: Blockly.Block, type: string, schema: PieceBlockSc
 
     schema.sockets.forEach(socket => {
         if (socket.kind === 'value-number' || socket.kind === 'value-text') {
-            if (socket.label) current.appendField(socket.label);
+            // The label sits on the socket's own input, so both show and hide together
             current = block.appendValueInput(socket.id).setCheck(null);
+            if (socket.label) current.appendField(socket.label);
             lastWasValue = true;
             return;
         }
@@ -146,8 +195,17 @@ function initPieceBlock(block: Blockly.Block, type: string, schema: PieceBlockSc
         }
         if (socket.label) current.appendField(socket.label);
         if (socket.kind === 'select') {
-            const options = socket.dynamicByOptions ? byFieldOptions : (socket.options || []).map(o => [o, o] as [string, string]);
-            current.appendField(new Blockly.FieldDropdown(options as any), socket.id);
+            const options = socket.menu
+                || (socket.dynamicByOptions ? byFieldOptions : (socket.options || []).map(o => [o, o] as [string, string]));
+            const controlsSockets = schema.sockets.some(s => s.showWhen?.id === socket.id);
+            const dropdown = new Blockly.FieldDropdown(options as any, controlsSockets
+                ? function (this: Blockly.FieldDropdown, value: string) {
+                    const source = this.getSourceBlock();
+                    if (source) toggleSockets(source, schema, socket.id, value);
+                    return value;
+                }
+                : undefined);
+            current.appendField(dropdown, socket.id);
         } else if (socket.kind === 'variable') {
             current.appendField(new Blockly.FieldVariable(null), socket.id);
         } else if (socket.kind === 'text') {
@@ -167,6 +225,13 @@ function initPieceBlock(block: Blockly.Block, type: string, schema: PieceBlockSc
     }
 
     block.setInputsInline(true);
+
+    // Start in the state the dropdowns' first options call for
+    schema.sockets.forEach(socket => {
+        if (schema.sockets.some(s => s.showWhen?.id === socket.id)) {
+            toggleSockets(block, schema, socket.id, block.getFieldValue(socket.id));
+        }
+    });
 
     if (schema.isTrigger) {
         block.setNextStatement(true, 'Effect');
