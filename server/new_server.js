@@ -105,6 +105,35 @@ const io = new Server(server, {
   },
   maxHttpBufferSize: 1e8, // 100 MB for custom assets
 });
+// "Ask user" questions of a custom game that still wait for their player
+function openAsks(game) {
+  return game.asks ? [...game.asks.values()] : [];
+}
+
+// Ends a custom game on a piece's "win" block, checkmate or stalemate (in that order)
+function endCustomGameIfOver(game, roomId) {
+  const winner = game.gameEngine.getBoard().winner;
+  const reason = winner ? "custom rule" : game.gameEngine.getGameStatus();
+  if (winner) {
+    game.status = "ended";
+    game.result = winner === "white" ? "w" : "b";
+  } else if (reason === "checkmate") {
+    game.status = "ended";
+    const loser = game.gameEngine.getTurn();
+    game.result = loser === "white" ? "b" : "w";
+  } else if (reason === "stalemate") {
+    game.status = "ended";
+    game.result = "0";
+  }
+  if (game.status === "ended") {
+    io.to(roomId).emit("game_ended", {
+      reason,
+      result: game.result,
+      status: "ended",
+    });
+  }
+}
+
 // The board state a client rebuilds its own engine from
 function boardSnapshot(board) {
   return {
@@ -201,6 +230,12 @@ class Game {
         Object.keys(normalizedSquareLogic).length > 0 ? normalizedSquareLogic : {}
       );
       board.pieceDefinitions = customPieces;
+
+      // Keep every question the logic asks until the piece's owner answers it
+      this.asks = new Map();
+      board.addEffectListener(({ type, position, params }) => {
+        if (type === "ask-user") this.asks.set(params.id, { ...params, position });
+      });
 
       this.engine = board;
       this.gameEngine = new EngineGame(board);
@@ -859,6 +894,7 @@ io.on("connection", (socket) => {
         isCustom: game.isCustom,
         turn: game.turn,
         boardState: game.isCustom && game.engine ? boardSnapshot(game.engine) : null,
+        asks: openAsks(game),
       });
       return;
     }
@@ -888,6 +924,7 @@ io.on("connection", (socket) => {
           customData: game.customData,
           isCustom: game.isCustom,
           boardState: game.isCustom && game.engine ? boardSnapshot(game.engine) : null,
+          asks: openAsks(game),
         });
         if (game.players.white && game.players.black) {
           game.status = "playing";
@@ -899,6 +936,7 @@ io.on("connection", (socket) => {
             customData: game.customData,
             isCustom: game.isCustom,
             boardState: game.isCustom && game.engine ? boardSnapshot(game.engine) : null,
+            asks: openAsks(game),
           });
         }
         return;
@@ -920,6 +958,7 @@ io.on("connection", (socket) => {
         turn: game.turn,
         boardState:
           game.isCustom && game.engine ? boardSnapshot(game.engine) : null,
+        asks: openAsks(game),
       });
       return;
     }
@@ -935,6 +974,7 @@ io.on("connection", (socket) => {
       isCustom: game.isCustom,
       boardState:
         game.isCustom && game.engine ? boardSnapshot(game.engine) : null,
+      asks: openAsks(game),
     });
     if (game.players.white && game.players.black) {
       game.status = "playing";
@@ -947,6 +987,7 @@ io.on("connection", (socket) => {
         isCustom: game.isCustom,
         boardState:
           game.isCustom && game.engine ? boardSnapshot(game.engine) : null,
+        asks: openAsks(game),
       });
     }
   });
@@ -1051,29 +1092,13 @@ io.on("connection", (socket) => {
             game.turn = game.turn === "w" ? "b" : "w";
           }
 
-          // Check for checkmate/stalemate on custom games
-          if (game.gameEngine) {
-            const engineStatus = game.gameEngine.getGameStatus();
-            if (engineStatus === "checkmate") {
-              game.status = "ended";
-              const loser = game.gameEngine.getTurn();
-              game.result = loser === "white" ? "b" : "w";
-            } else if (engineStatus === "stalemate") {
-              game.status = "ended";
-              game.result = "0";
-            }
-            if (game.status === "ended") {
-              io.to(roomId).emit("game_ended", {
-                reason: engineStatus,
-                result: game.result,
-                status: "ended",
-              });
-            }
-          }
+          // Check for a custom win, checkmate or stalemate on custom games
+          if (game.gameEngine) endCustomGameIfOver(game, roomId);
 
           game.updateActivity();
-          await saveGame(game);
 
+          // Sent before anything is awaited, so an "ask user" answer handled meanwhile
+          // cannot reach the clients ahead of this move
           io.to(roomId).emit("move", {
             from: data.from,
             to: data.to,
@@ -1084,14 +1109,13 @@ io.on("connection", (socket) => {
             turn: game.turn,
             boardState: boardSnapshot(game.engine),
           });
+          await saveGame(game);
         } else {
           console.warn(
             `[Custom Move Rejected] Invalid move: ${data.from}->${data.to}`,
           );
           socket.emit("error", { message: "Invalid move" });
         }
-        // ask-user answers are not sent to the server, so drop the prompts this move queued
-        LogicRunner.discardPendingAsks();
         return;
       }
       // -------------------------
@@ -1193,6 +1217,34 @@ io.on("connection", (socket) => {
         socket.emit("receive_fen", { board_fen: currentRoomGame.board_fen });
       }
     }
+  }));
+
+  // The answer to a piece's "ask user" question: only the piece's owner may give it. The server
+  // runs the rest of the blocks and tells both players to do the same on their own boards.
+  socket.on("answer_ask", inOrder(async (data) => {
+    const playerId = socketToPlayer.get(socket.id);
+    const roomId = playerId ? await getPlayerRoom(playerId) : null;
+    const game = roomId ? await getGame(roomId) : null;
+    if (!game || !game.gameEngine || game.status !== "playing") return;
+
+    const color = { w: "white", b: "black" }[game.getColorForPlayer(playerId)];
+    const ask = game.asks.get(data?.askId);
+    if (!ask || ask.color !== color || !ask.options.includes(data.answer)) {
+      socket.emit("error", { message: "That question is not yours to answer" });
+      return;
+    }
+
+    game.asks.delete(ask.id);
+    if (!LogicRunner.answerUser(game.engine, ask.id, data.answer)) return;
+    endCustomGameIfOver(game, roomId);
+    game.updateActivity();
+    io.to(roomId).emit("ask_answered", {
+      askId: ask.id,
+      answer: data.answer,
+      gameStatus: game.status,
+      boardState: boardSnapshot(game.engine),
+    });
+    await saveGame(game);
   }));
 
   socket.on("resign", async () => {

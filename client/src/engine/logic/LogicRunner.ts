@@ -1,7 +1,7 @@
 import { BoardClass } from '../board';
 import { Piece } from '../piece';
 import { toCoords, toSquare } from '../utils';
-import { EffectFactory, EffectExecutor } from '../effects';
+import { EffectFactory, EffectExecutor, type Effect } from '../effects';
 
 interface LogicPiece extends Piece {
     logic: any[];
@@ -27,31 +27,48 @@ export class LogicRunner {
         return this.effectExecutor;
     }
 
-    // "Ask user" prompts that are waiting on a player's answer. Keyed by a per-prompt id so
-    // the remainder of a block chain can be resumed once the UI reports back which option
-    // was picked (see the 'ask-user' case in runBlock and answerUser() below).
-    private static pendingAsks: Map<string, { piece: LogicPiece, childId: string | undefined, context: any, board: BoardClass }> = new Map();
+    // "Ask user" prompts that are waiting on a player's answer, kept per board: the simulated
+    // boards of the legality check ask too, and the game server runs many rooms at once. The id
+    // names the piece and the block, so the server and both browsers arrive at the same one.
+    private static pendingAsks = new WeakMap<BoardClass, Map<string, { piece: LogicPiece, childId: string | undefined, context: any }>>();
 
     /**
      * Resume a block chain that was paused on an 'ask-user' block, now that the player
      * has picked an answer. Stores the answer in the piece's `answer` variable and
      * continues executing the rest of the chain from where it left off.
+     * Returns false if the board has no such question open.
      */
-    static answerUser(askId: string, answer: string) {
-        const pending = this.pendingAsks.get(askId);
-        if (!pending) return;
-        this.pendingAsks.delete(askId);
+    static answerUser(board: BoardClass, askId: string, answer: string): boolean {
+        const pending = this.pendingAsks.get(board)?.get(askId);
+        if (!pending) return false;
+        this.pendingAsks.get(board)!.delete(askId);
 
         pending.piece.variables['answer'] = answer;
+        // The move that asked is long over, so nothing waits for it to land any more.
+        pending.context.duringMove = false;
+        pending.context.to = undefined;
 
         if (pending.childId) {
-            this.runBlock(pending.piece, pending.childId, pending.context, pending.board);
+            this.runBlock(pending.piece, pending.childId, pending.context, board);
+        }
+        return true;
+    }
+
+    // Queued with the rest of the move's effects, or applied right away outside of a move
+    // (e.g. after "ask user").
+    private static runEffect(effect: Effect, board: BoardClass) {
+        if (this.effectExecutor) {
+            this.effectExecutor.enqueue(effect);
+        } else {
+            const now = new EffectExecutor();
+            now.enqueue(effect);
+            now.processPhase(effect.phase, board);
         }
     }
 
-    /** For a host that has nobody to ask (the game server): forget the waiting prompts. */
-    static discardPendingAsks() {
-        this.pendingAsks.clear();
+    // What a trigger fired by another block needs to know about the move in progress.
+    private static followUpContext(context: any) {
+        return { attacker: context.attacker, duringMove: context.duringMove || context.to !== undefined };
     }
 
     static execute(piece: LogicPiece, triggerType: string, context: any, board: BoardClass, effectExecutor?: EffectExecutor) {
@@ -262,32 +279,25 @@ export class LogicRunner {
         const vals = this.resolveSocketValues(piece, block.socketValues, context, board);
 
         switch (block.id) {
-            case 'kill':
-                const isAttackerTarget = vals.target === 'Attacker';
-                const targetPiece = isAttackerTarget ? context.attacker : piece;
-                
-                if (targetPiece && this.effectExecutor) {
-                    const tPos = targetPiece.position;
-                    
-                    // Enqueue remove effect instead of direct mutation
-                    this.effectExecutor.enqueue(EffectFactory.remove(tPos, 'on-move'));
+            case 'kill': {
+                const target = vals.target === 'Attacker' ? context.attacker : piece;
+                // A piece that already left the board must not take down whatever stands there now.
+                if (target && board.getPiece(target.position)?.id === target.id) {
+                    this.runEffect(EffectFactory.remove(target.position, 'on-move'), board);
 
-                    // If the piece itself or the active attacker is killed, enqueue cancelMove
-                    if (targetPiece.id === piece.id || (context.attacker && targetPiece.id === context.attacker.id)) {
+                    // Killing the moving piece cancels its move. A piece that kills itself
+                    // while being captured must not block the capture.
+                    const mover = context.attacker ?? piece;
+                    if (target.id === mover.id) {
                         context.movePrevented = true;
                     }
                 }
                 break;
+            }
 
             case 'transformation':
-                if (vals.target && this.effectExecutor) {
-                    // Enqueue transform effect instead of direct mutation
-                    this.effectExecutor.enqueue(EffectFactory.transform(
-                        piece.position,
-                        vals.target,
-                        'on-move',
-                        piece.color
-                    ));
+                if (vals.target) {
+                    this.runEffect(EffectFactory.transform(piece.id, vals.target, 'on-move', piece.color), board);
                 }
                 break;
 
@@ -303,11 +313,11 @@ export class LogicRunner {
                         piece.variables[vals.varName] = next;
                         
                         // Recursive check
-                        this.execute(piece, 'on-var', {}, board);
+                        this.execute(piece, 'on-var', this.followUpContext(context), board);
                     } else if (vals.op === '=') {
                         // Text assignment
                         piece.variables[vals.varName] = vals.value;
-                        this.execute(piece, 'on-var', {}, board);
+                        this.execute(piece, 'on-var', this.followUpContext(context), board);
                     }
                 }
                 break;
@@ -320,12 +330,16 @@ export class LogicRunner {
                 break;
 
             case 'explode':
-                if (vals.radius !== undefined && this.effectExecutor) {
-                    this.effectExecutor.enqueue(EffectFactory.explode(
-                        piece.position,
-                        Number(vals.radius),
-                        'on-move'
-                    ));
+                if (vals.radius !== undefined) {
+                    const radius = Number(vals.radius) || 0;
+                    // Set off by a move, it goes off once the pieces have landed, centred on where
+                    // this piece is by then. On a passed square it is centred on that square.
+                    const effect = context.intermediateSquare
+                        ? EffectFactory.explode(context.to, radius, 'blast')
+                        : context.to !== undefined || context.duringMove
+                            ? EffectFactory.explode(piece.position, radius, 'blast', piece)
+                            : EffectFactory.explode(piece.position, radius, 'on-move');
+                    this.runEffect(effect, board);
                 }
                 break;
 
@@ -343,10 +357,8 @@ export class LogicRunner {
                 break;
 
             case 'win':
-                // The board announces the win from these context flags once the logic has run
-                // (queueing a win effect as well would announce it twice).
-                context.gameWon = true;
-                context.winner = piece.color;
+                // Announced right away: a win can come from any trigger, not only from a move.
+                board.triggerEffect('win', (piece.color === 'white' ? 'white_win' : 'black_win') as any);
                 break;
 
             case 'move': {
@@ -426,11 +438,13 @@ export class LogicRunner {
                     .split(',')
                     .map((o: string) => o.trim())
                     .filter(Boolean);
-                const askId = `ask_${piece.id}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+                const askId = `ask_${piece.id}_${block.instanceId}`;
 
-                this.pendingAsks.set(askId, { piece, childId: block.childId, context, board });
+                const asks = this.pendingAsks.get(board) ?? new Map();
+                this.pendingAsks.set(board, asks.set(askId, { piece, childId: block.childId, context }));
                 board.triggerEffect('ask-user', piece.position, {
                     id: askId,
+                    color: piece.color,
                     question: vals.question || '',
                     options
                 });

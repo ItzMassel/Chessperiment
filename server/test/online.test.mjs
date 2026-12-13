@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { io } from "socket.io-client";
+import { BoardClass, Game, LogicRunner, Piece } from "../build/engine.js";
 
 const serverDir = fileURLToPath(new URL("..", import.meta.url));
 const port = 4500 + Math.floor(Math.random() * 500);
@@ -77,7 +78,7 @@ async function startGame(customData) {
     socket.emit("move", { from, to });
     return (await error).message;
   };
-  return { white, black, boardState, move, rejected };
+  return { roomId, white, black, boardState, move, rejected };
 }
 
 /** Which piece stands where, e.g. { a1: "white rook" }. */
@@ -160,6 +161,7 @@ test("explode and transformation blocks run", async () => {
       {
         a1: ["white", "bomb"],
         b2: ["black", "pawn"],
+        b5: ["black", "pawn"],
         h2: ["white", "morph"],
         e1: ["white", "king"],
         e8: ["black", "king"],
@@ -168,9 +170,10 @@ test("explode and transformation blocks run", async () => {
     ),
   );
 
-  // an on-move explosion goes off around the square the piece starts from, as in local play
+  // an on-move explosion goes off around the square the piece lands on, as in local play
   const exploded = occupied((await move(white, "a1", "a4")).boardState);
-  assert.equal(exploded.b2, undefined);
+  assert.equal(exploded.b5, undefined);
+  assert.equal(exploded.b2, "black pawn");
 
   await move(black, "e8", "d8");
   const transformed = occupied((await move(white, "h2", "h5")).boardState);
@@ -237,4 +240,146 @@ test("a clone block leaves new pieces behind", async () => {
     e1: "white king",
     e8: "black king",
   });
+});
+
+/** A player's browser: its own engine, built from the server's board as the play screen does. */
+function browser(boardState, customData) {
+  const squares = {};
+  for (const [square, p] of Object.entries(boardState.squares)) {
+    if (!p) continue;
+    const def = customData.customPieces.find((c) => c.name === p.type);
+    const piece = def
+      ? Piece.create(p.id, p.type, p.color, square, def.moves, def.logic)
+      : Piece.create(p.id, p.type, p.color, square);
+    if (p.variables) piece.variables = { ...p.variables };
+    squares[square] = piece;
+  }
+  const board = new BoardClass(squares, undefined, 8, 8, "square", {});
+  board.pieceDefinitions = customData.customPieces;
+  const game = new Game(board);
+  const asks = [];
+  board.addEffectListener((e) => e.type === "ask-user" && asks.push(e.params));
+  return {
+    board,
+    game,
+    asks,
+    answer: ({ askId, answer }) => assert.ok(LogicRunner.answerUser(board, askId, answer)),
+    state: () => JSON.parse(JSON.stringify(board.getSquares())),
+  };
+}
+
+/** A piece that asks its owner on `trigger` and then runs `then`. */
+const asking = (type, trigger, then, socketValues = {}) => {
+  const piece = custom(type, trigger, "ask-user", { question: "Do it?", options: "yes,no" });
+  piece.logic[1].childId = "then";
+  piece.logic.push({ instanceId: "then", type: "effect", id: then, socketValues });
+  return piece;
+};
+
+/** Sends an answer and resolves with what both players are told. */
+async function answer({ white, black }, socket, askId, value) {
+  const told = Promise.all([next(white, "ask_answered"), next(black, "ask_answered")]);
+  socket.emit("answer_ask", { askId, answer: value });
+  const [toWhite, toBlack] = await told;
+  assert.deepEqual(toWhite, toBlack);
+  return toWhite;
+}
+
+async function refusedAnswer(socket, askId, value) {
+  const error = next(socket, "error");
+  socket.emit("answer_ask", { askId, answer: value });
+  return (await error).message;
+}
+
+async function startAsking(pieces, customPieces) {
+  const customData = project(
+    { e1: ["white", "king"], e8: ["black", "king"], ...pieces },
+    customPieces,
+  );
+  const match = await startGame(customData);
+  const browsers = [browser(match.boardState, customData), browser(match.boardState, customData)];
+  const move = async (socket, from, to) => {
+    const sent = await match.move(socket, from, to);
+    browsers.forEach((b) => assert.ok(b.game.forceMove(from, to)));
+    return sent;
+  };
+  return { ...match, browsers, move };
+}
+
+const sameEverywhere = (told, browsers) => {
+  for (const b of browsers) assert.deepEqual(b.state(), told.boardState.squares);
+};
+
+test("ask-user: only the owner answers, and server and browsers end up with the same board", async () => {
+  const morph = asking("morph", "on-move", "transformation", { target: "queen" });
+  const match = await startAsking({ a1: ["white", "morph"] }, [morph]);
+  const { white, black, browsers, move } = match;
+  await move(white, "a1", "a3");
+  const [{ id }] = browsers[0].asks;
+  assert.equal(browsers[1].asks[0].id, id);
+
+  const refusal = "That question is not yours to answer";
+  assert.equal(await refusedAnswer(black, id, "yes"), refusal);
+  assert.equal(await refusedAnswer(white, id, "maybe"), refusal);
+  assert.equal(await refusedAnswer(white, "ask_nothing", "yes"), refusal);
+
+  // whoever comes back while the question is open is asked again
+  const rejoined = next(white, "rejoin_game");
+  white.emit("join_room", { roomId: match.roomId });
+  assert.deepEqual((await rejoined).asks.map((a) => [a.id, a.color]), [[id, "white"]]);
+
+  const told = await answer(match, white, id, "yes");
+  browsers.forEach((b) => b.answer(told));
+  assert.equal(occupied(told.boardState).a3, "white queen");
+  assert.equal(told.gameStatus, "playing");
+  sameEverywhere(told, browsers);
+  assert.equal(await refusedAnswer(white, id, "yes"), refusal);
+
+  // the game goes on from the same position
+  const after = await move(black, "e8", "d8");
+  sameEverywhere(after, browsers);
+});
+
+test("ask-user: a kill or an explosion after the answer reaches every board", async () => {
+  for (const [effect, socketValues] of [["kill", {}], ["explode", { radius: 1 }]]) {
+    const bomb = asking("bomb", "on-move", effect, socketValues);
+    const match = await startAsking({ a1: ["white", "bomb"], b4: ["black", "pawn"] }, [bomb]);
+    await match.move(match.white, "a1", "a3");
+    const told = await answer(match, match.white, match.browsers[0].asks[0].id, "yes");
+    match.browsers.forEach((b) => b.answer(told));
+    const left = occupied(told.boardState);
+    if (effect === "kill") assert.equal(left.a3, undefined);
+    else assert.equal(left.b4, undefined);
+    sameEverywhere(told, match.browsers);
+  }
+});
+
+test("ask-user: a win after the answer ends the game on the server", async () => {
+  // asked of the captured piece's owner, who is not the one moving
+  const martyr = asking("martyr", "on-is-captured", "win");
+  martyr.logic[0].socketValues = { by: "Rook" };
+  const match = await startAsking({ a1: ["white", "rook"], a6: ["black", "martyr"] }, [martyr]);
+  const { white, black, browsers } = match;
+  await match.move(white, "a1", "a6");
+  const { id, color } = browsers[0].asks[0];
+  assert.equal(color, "black");
+  assert.equal(await refusedAnswer(white, id, "yes"), "That question is not yours to answer");
+
+  const ended = next(white, "game_ended");
+  const told = await answer(match, black, id, "yes");
+  assert.equal(told.gameStatus, "ended");
+  assert.deepEqual(await ended, { reason: "custom rule", result: "b", status: "ended" });
+  browsers.forEach((b) => b.answer(told));
+  browsers.forEach((b) => assert.equal(b.board.winner, "black"));
+  sameEverywhere(told, browsers);
+});
+
+test("a win block without a question ends the game too", async () => {
+  const flag = custom("flag", "on-move", "win");
+  const { white, move } = await startGame(
+    project({ a1: ["white", "flag"], e1: ["white", "king"], e8: ["black", "king"] }, [flag]),
+  );
+  const ended = next(white, "game_ended");
+  assert.equal((await move(white, "a1", "a3")).gameStatus, "ended");
+  assert.deepEqual(await ended, { reason: "custom rule", result: "w", status: "ended" });
 });
