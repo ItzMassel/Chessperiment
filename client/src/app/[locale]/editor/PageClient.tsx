@@ -18,6 +18,7 @@ import ProjectList from '@/components/editor/ProjectList';
 import CreatorProfileSection from '@/components/dashboard/CreatorProfileSection';
 import PublishModal from '@/components/marketplace/PublishModal';
 import { toast } from 'sonner';
+import { getStandardChessPieces } from '@/lib/standard-chess';
 
 export default function PageClient() {
     const t = useTranslations('Editor');
@@ -140,7 +141,7 @@ export default function PageClient() {
                 cols: 8,
                 gridType: 'square',
                 activeSquares: Array.from({ length: 64 }, (_, i) => `${i % 8},${Math.floor(i / 8)}`),
-                placedPieces: {},
+                placedPieces: getStandardChessPieces(),
                 isStarred: false,
                 customPieces: []
             };
