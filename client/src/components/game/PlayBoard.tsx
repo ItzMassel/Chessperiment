@@ -567,6 +567,14 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
     useEffect(() => {
         if (!socket || !isOnline) return;
 
+        const showOpenAsks = (asks?: any[]) => {
+            if (!asks?.length) return;
+            setActiveEffects(prev => [
+                ...prev.filter(e => e.type !== 'ask-user'),
+                ...asks.map(({ position, ...params }) => ({ id: Date.now() + Math.random(), type: 'ask-user', position, params })),
+            ]);
+        };
+
         const onRoomCreated = (data: any) => {
             console.log("[Socket] Room created:", data);
             setMyColor(data.color);
@@ -574,6 +582,7 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
         };
 
         const onJoinedRoom = (data: any) => {
+            showOpenAsks(data.asks);
             console.log("[Socket] Joined room:", { hasBoardState: !!(data.boardState?.squares) });
             setMyColor(data.color);
             myColorRef.current = data.color;
@@ -602,6 +611,7 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
         };
 
         const onRejoinGame = (data: any) => {
+            showOpenAsks(data.asks);
             console.log("[REJOIN] Received:", { color: data.color, status: data.status, historyLen: data.history?.length, hasCustomData: !!data.customData, hasBoardState: !!(data.boardState?.squares) });
             const colorMap: any = { 'white': 'white', 'black': 'black' };
             const resolvedColor = colorMap[data.color] || null;
@@ -639,6 +649,28 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
             }
         };
 
+        // Shows the result once a move or an answer has ended the game
+        const announceStatus = (currentGame: Game, serverStatus?: string) => {
+            const status = currentGame.getGameStatus();
+            if (status === 'checkmate') {
+                const loser = currentGame.getTurn();
+                const winner = loser === 'white' ? 'Black' : 'White';
+                setGameResultMessage(prev => prev ?? `Checkmate! ${winner} wins!`);
+                setGameOver(true);
+                addLog(`[CHECKMATE] ${winner} wins!`, 'effect');
+            } else if (status === 'stalemate') {
+                setGameResultMessage(prev => prev ?? 'Stalemate! Draw!');
+                setGameOver(true);
+                addLog(`[STALEMATE] Draw!`, 'effect');
+            } else if (serverStatus === 'ended') {
+                // Server declared game ended but local engine disagrees.
+                // Use server as authority in case of desync.
+                setGameResultMessage(prev => prev ?? 'Game Over!');
+                setGameOver(true);
+                addLog('[GAME OVER] Server ended the game', 'effect');
+            }
+        };
+
         const onMove = (data: any) => {
             const currentGame = gameRef.current;
             if (!currentGame) {
@@ -666,26 +698,27 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
                     setBoard(newBoard);
                     boardRef.current = newBoard;
 
-                    const status = currentGame.getGameStatus();
-                    if (status === 'checkmate') {
-                        const loser = currentGame.getTurn();
-                        const winner = loser === 'white' ? 'Black' : 'White';
-                        setGameResultMessage(`Checkmate! ${winner} wins!`);
-                        setGameOver(true);
-                        addLog(`[CHECKMATE] ${winner} wins!`, 'effect');
-                    } else if (status === 'stalemate') {
-                        setGameResultMessage('Stalemate! Draw!');
-                        setGameOver(true);
-                        addLog(`[STALEMATE] Draw!`, 'effect');
-                    } else if (data.gameStatus === 'ended') {
-                        // Server declared game ended but local engine disagrees.
-                        // Use server as authority in case of desync.
-                        setGameResultMessage('Game Over!');
-                        setGameOver(true);
-                        addLog('[GAME OVER] Server ended the game', 'effect');
-                    }
+                    announceStatus(currentGame, data.gameStatus);
                 }
             }
+        };
+
+        const onAskAnswered = (data: any) => {
+            setActiveEffects(prev => prev.filter(e => e.type !== 'ask-user' || e.params?.id !== data.askId));
+            const currentGame = gameRef.current;
+            if (!currentGame || !LogicRunner.answerUser(currentGame.getBoard(), data.askId, data.answer)) {
+                // Joined after the question was asked: take the server's board instead
+                if (data.boardState?.squares) setServerBoardState(data.boardState);
+                if (data.gameStatus === 'ended') {
+                    setGameResultMessage(prev => prev ?? 'Game Over!');
+                    setGameOver(true);
+                }
+                return;
+            }
+            const newBoard = currentGame.getBoard().clone();
+            setBoard(newBoard);
+            boardRef.current = newBoard;
+            announceStatus(currentGame, data.gameStatus);
         };
 
         socket.on("room_created", onRoomCreated);
@@ -694,6 +727,7 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
         socket.on("rejoin_game", onRejoinGame);
         socket.on("room_not_found", onRoomNotFound);
         socket.on("move", onMove);
+        socket.on("ask_answered", onAskAnswered);
         socket.on("error", (data: any) => {
             console.warn("[Socket] Server error:", data.message);
             toast.error(data.message || "Invalid move");
@@ -706,6 +740,7 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
             socket.off("rejoin_game", onRejoinGame);
             socket.off("room_not_found", onRoomNotFound);
             socket.off("move", onMove);
+            socket.off("ask_answered", onAskAnswered);
             socket.off("error");
         };
     }, [socket, isOnline, roomId]);
@@ -757,11 +792,18 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
         setLogs(prev => [{ msg, type }, ...prev].slice(0, 50));
     }, []);
 
+    // Effects come from the board the game plays on. `board` is replaced by a copy after
+    // every move, and copies never fire anything.
     useEffect(() => {
-        if (!board) return;
+        const engineBoard = game?.getBoard();
+        if (!engineBoard) return;
         const handleEffect = (effect: { type: string, position: Square, params?: Record<string, any> }) => {
             const id = Date.now() + Math.random();
-            setActiveEffects(prev => [...prev, { ...effect, id }]);
+            // The same block asking again replaces its still-open question
+            setActiveEffects(prev => [
+                ...prev.filter(e => effect.type !== 'ask-user' || e.params?.id !== effect.params?.id),
+                { ...effect, id },
+            ]);
             addLog(`Effect: ${effect.type} at ${effect.position}`, 'effect');
             if (effect.type === 'tell-user') {
                 setTimeout(() => {
@@ -770,24 +812,25 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
             }
         };
 
-        board.addEffectListener(handleEffect);
-        return () => board.removeEffectListener(handleEffect);
-    }, [board, addLog]);
+        engineBoard.addEffectListener(handleEffect);
+        return () => engineBoard.removeEffectListener(handleEffect);
+    }, [game, addLog]);
 
     // Listen for 'win' effect from custom piece logic
     useEffect(() => {
-        if (!board) return;
+        const engineBoard = game?.getBoard();
+        if (!engineBoard) return;
         const handleWin = (effect: { type: string, position: Square, params?: Record<string, any> }) => {
             if (effect.type === 'win') {
                 const winner = effect.position === 'white_win' ? 'White' : 'Black';
-                setGameResultMessage(`${winner} wins! (Custom Rule)`);
+                setGameResultMessage(prev => prev ?? `${winner} wins! (Custom Rule)`);
                 setGameOver(true);
                 addLog(`[WIN] ${winner} wins via custom rule!`, 'effect');
             }
         };
-        board.addEffectListener(handleWin);
-        return () => board.removeEffectListener(handleWin);
-    }, [board, addLog]);
+        engineBoard.addEffectListener(handleWin);
+        return () => engineBoard.removeEffectListener(handleWin);
+    }, [game, addLog]);
 
     const handleEffectComplete = (id: number) => {
         setActiveEffects(prev => prev.filter(e => e.id !== id));
@@ -795,12 +838,19 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
 
     // Resumes the paused piece-logic chain with the player's pick, then dismisses the prompt.
     const handleAskAnswer = useCallback((askId: string | undefined, answer: string, effectId: number) => {
-        if (askId) {
-            LogicRunner.answerUser(askId, answer);
+        const currentGame = gameRef.current;
+        if (askId && isOnline) {
+            // The server runs what follows and tells both players (see onAskAnswered)
+            socket?.emit("answer_ask", { askId, answer });
+        } else if (askId && currentGame && LogicRunner.answerUser(currentGame.getBoard(), askId, answer)) {
+            // The blocks that just ran may have changed the board.
+            const newBoard = currentGame.getBoard().clone();
+            setBoard(newBoard);
+            boardRef.current = newBoard;
         }
         setActiveEffects(prev => prev.filter(e => e.id !== effectId));
         addLog(`Answered "${answer}"`, 'effect');
-    }, [addLog]);
+    }, [addLog, isOnline, socket]);
 
     // -- History Navigation --
     const jumpToSnapshot = (index: number) => {
@@ -893,12 +943,12 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
                 if (status === 'checkmate') {
                     const loser = game.getTurn();
                     const winner = loser === 'white' ? 'Black' : 'White';
-                    setGameResultMessage(`Checkmate! ${winner} wins!`);
+                    setGameResultMessage(prev => prev ?? `Checkmate! ${winner} wins!`);
                     setGameOver(true);
                     addLog(`[CHECKMATE] ${winner} wins!`, 'effect');
                     new Audio('/sounds/game-end.mp3').play().catch(() => { });
                 } else if (status === 'stalemate') {
-                    setGameResultMessage('Stalemate! Draw!');
+                    setGameResultMessage(prev => prev ?? 'Stalemate! Draw!');
                     setGameOver(true);
                     addLog(`[STALEMATE] Draw!`, 'effect');
                     new Audio('/sounds/game-end.mp3').play().catch(() => { });
@@ -1242,7 +1292,9 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
                                                     onContextMenu={handleRightClick}
                                                     isSelected={selectedSquare === pos}
                                                     amIAtTurn={canInteract}
-                                                    effects={activeEffects.filter(e => e.position === pos)}
+                                                    effects={activeEffects.filter(e => e.position === pos
+                                                        // Online, only the asking piece's owner sees its question
+                                                        && !(isOnline && e.type === 'ask-user' && e.params?.color !== myColor))}
                                                     onEffectComplete={handleEffectComplete}
                                                     onAskAnswer={handleAskAnswer}
                                                     isHighlighted={highlightedSquares.has(pos)}

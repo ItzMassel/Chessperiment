@@ -6,8 +6,9 @@ import { toCoords, toSquare } from './utils';
 /**
  * Effect phase - determines when effects execute during a turn.
  * 'after-move' runs once everything that can still shift the moved piece is done.
+ * 'blast' is for explosions set off by a move: after the pieces landed, before new ones appear.
  */
-export type EffectPhase = 'pre-move' | 'on-move' | 'post-move' | 'after-move' | 'end-of-turn';
+export type EffectPhase = 'pre-move' | 'on-move' | 'post-move' | 'blast' | 'after-move' | 'end-of-turn';
 
 /**
  * Effect - represents a state mutation to be executed.
@@ -147,7 +148,9 @@ export class EffectExecutor {
 
     private executeRemove(effect: Effect, board: BoardClass): void {
         const square = effect.target as Square;
+        if (!board.getPiece(square)) return;
         board.setPiece(square, null);
+        board.triggerEffect('kill', square);
     }
 
     private executeSpawn(effect: Effect, board: BoardClass): void {
@@ -339,18 +342,27 @@ export class EffectExecutor {
     }
 
     private executeExplode(effect: Effect, board: BoardClass): void {
-        const square = effect.target as Square;
-        const { radius } = effect.params;
+        const { radius, source } = effect.params;
+        let square = effect.target as Square;
+        if (source) {
+            // A transformation replaces the piece object, so look for where the piece is now.
+            // A captured piece is gone, and counts from where it stood.
+            const current = Object.values(board.getSquares())
+                .find(p => p && (p.id === source.id || p.id === `${source.id}_transformed`));
+            square = (current || source).position;
+        }
         const r = Number(radius) || 0;
         
         const [targetCol, targetRow] = toCoords(square);
         const useAlgebraic = !square.includes(',');
+        const squares = board.getSquares();
 
         for (let col = targetCol - r; col <= targetCol + r; col++) {
             for (let row = targetRow - r; row <= targetRow + r; row++) {
                 const sq = toSquare([col, row], useAlgebraic);
-                if (board.isActive(sq)) {
-                    board.setPiece(sq, null);
+                // Without a custom board shape every name counts as active, so also check it exists.
+                if (sq in squares && board.isActive(sq)) {
+                    board.clearSquare(sq);
                     board.triggerEffect('kill', sq); // Reuse kill effect visual for each exploded square
                 }
             }
@@ -521,12 +533,12 @@ export class EffectFactory {
     /**
      * Explode all pieces within a radius.
      */
-    static explode(square: Square, radius: number, phase: EffectPhase = 'on-move'): Effect {
+    static explode(square: Square, radius: number, phase: EffectPhase = 'on-move', source?: Piece): Effect {
         return {
             type: 'explode',
             phase,
             target: square,
-            params: { radius }
+            params: { radius, source }
         };
     }
 }

@@ -35,6 +35,8 @@ export class BoardClass {
     public topology?: BoardTopology; // For serialization support
     // The project's custom pieces, so that logic (clone) can put new ones on the board
     public pieceDefinitions: PieceDefinition[] = [];
+    /** Set by the first "win" piece logic announces; the game server ends the game on it. */
+    public winner?: 'white' | 'black';
 
     constructor(initialPieces?: Record<Square, Piece | null>, activeSquares?: Square[], width: number = 8, height: number = 8, gridType: 'square' | 'hex' = 'square', squareLogic?: Record<Square, SquareLogic>) {
         this.width = width;
@@ -58,6 +60,7 @@ export class BoardClass {
     }
 
     triggerEffect(type: string, position: Square, params?: Record<string, any>) {
+        if (type === 'win') this.winner = this.winner || ((position as string) === 'white_win' ? 'white' : 'black');
         this.effectListeners.forEach(fn => fn({ type, position, params }));
     }
 
@@ -334,9 +337,13 @@ export class BoardClass {
                 prevented: false,
                 movePrevented: false,
                 capturePrevented: false,
-                preventAction: 'Jump Back',
-                gameWon: false,
-                winner: null as string | null
+                preventAction: 'Jump Back'
+            };
+
+            // Logic may transform the mover, which puts a new object on `from`. Carry that one along.
+            const adoptTransformed = () => {
+                const current = this.getPiece(from);
+                if (current && current !== piece) pieceToMove = current;
             };
 
             if (pieceToMove && (pieceToMove as any).isCustom) {
@@ -362,22 +369,17 @@ export class BoardClass {
                 (pieceToMove as any).executeLogic('on-move', moveContext, this);
                 executor.processPhase('on-move', this);
 
-                // Refresh reference in case of transformation
-                pieceToMove = this.getPiece(from) || pieceToMove;
+                adoptTransformed();
 
                 if (moveContext.prevented || moveContext.movePrevented) {
                     movePrevented = true;
                     preventAction = moveContext.preventAction || 'Jump Back';
                 }
-
-                if (moveContext.gameWon) {
-                    this.triggerEffect('win', moveContext.winner === 'white' ? 'white_win' as any : 'black_win' as any);
-                }
             }
 
             // on-capture trigger (only if move not prevented and it's a capture)
             let commonContext: any = null;
-            if (!movePrevented && isCapture) {
+            if (!movePrevented && isCapture && this.getPiece(from)) {
                 commonContext = {
                     attacker: pieceToMove,
                     capturedPiece: destinationPiece,
@@ -385,9 +387,7 @@ export class BoardClass {
                     prevented: false,
                     movePrevented: false,
                     capturePrevented: false,
-                    preventAction: 'Jump Back',
-                    gameWon: false,
-                    winner: null as string | null
+                    preventAction: 'Jump Back'
                 };
 
                 // Fire on-captured on the attacker (when this piece captures another)
@@ -427,22 +427,23 @@ export class BoardClass {
                         }
                     }
                 }
-
-                if (commonContext.gameWon) {
-                    this.triggerEffect('win', commonContext.winner === 'white' ? 'white_win' as any : 'black_win' as any);
-                }
             }
 
             // Effects queued by the capture triggers (an attacker that is killed, a piece that explodes...)
             executor.processPhase('on-move', this);
+            adoptTransformed();
+
+            // Logic killed the moving piece (or changed it while blocking the move): the move is spent.
+            const killed = !this.getPiece(from);
+            if (killed || ((movePrevented || capturePrevented) && this.getPiece(from) !== pieceToMove)) {
+                if (killed) this._leaveSquare(from, pieceToMove);
+                this.stateManager.addMoveToHistory(from, to, pieceToMove.id);
+                executor.processPhase('blast', this);
+                return true;
+            }
 
             // NOW decide what to do based on prevention flags
             if (movePrevented || capturePrevented) {
-                // Check if the attacker was KILLED or removed during logic execution
-                if (this.getPiece(from) !== pieceToMove) {
-                    this.stateManager.addMoveToHistory(from, to, pieceToMove.id);
-                    return true;
-                }
 
                 // Handle Nearest Square: move attacker to nearest free neighbour instead
                 if (preventAction === 'Nearest Square' && isCapture) {
@@ -453,6 +454,7 @@ export class BoardClass {
                         pieceToMove.position = nearest;
                         pieceToMove.hasMoved = true;
                         this.stateManager.addMoveToHistory(from, nearest, pieceToMove.id);
+                        executor.processPhase('blast', this);
                         return true;
                     }
                     // Fall through to Jump Back if no free square found
@@ -473,6 +475,7 @@ export class BoardClass {
                     pieceToMove.hasMoved = true;
                     this.stateManager.addMoveToHistory(from, to, pieceToMove.id);
                     this.triggerEffect('share-square', to);
+                    executor.processPhase('blast', this);
                     return true;
                 }
 
@@ -502,6 +505,7 @@ export class BoardClass {
 
             // Effects that act on the piece once it has landed (a slide moves it on from `to`)
             executor.processPhase('post-move', this);
+            executor.processPhase('blast', this);
             // New pieces appear now, so the square the piece came from is free again
             executor.processPhase('after-move', this);
             // A piece that slid on, or fell off the board, is not on `to` any more
@@ -543,6 +547,7 @@ export class BoardClass {
             // Whatever the turn triggers (on-turn-start, on-var...) queued runs now
             executor.processPhase('on-move', this);
             executor.processPhase('post-move', this);
+            executor.processPhase('blast', this);
             executor.processPhase('after-move', this);
             executor.processPhase('end-of-turn', this);
             executor.clear();
@@ -623,6 +628,12 @@ export class BoardClass {
 
     setPiece(square: Square, piece: Piece | null): void {
         this.stateManager.setPiece(square, piece);
+    }
+
+    /** Remove everything on a square, including pieces sharing it. */
+    clearSquare(square: Square): void {
+        this.stateManager.setPiece(square, null);
+        this.stateManager.clearSharedPieces(square);
     }
 
     getSquares(): Record<Square, Piece | null> {
