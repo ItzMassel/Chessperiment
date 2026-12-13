@@ -517,10 +517,13 @@
                 "description": "Baue Züge mit dem Tastenfeld oder tippe sie. Klicke ins Feld, um wie in jedem Text zu bearbeiten.",
                 "currentMove": "Notation",
                 "editHint": "Markiere einen Teil (Doppelklick) und drücke eine Taste, um ihn zu ersetzen. Löschen entfernt ein ganzes Teil wie jump( auf einmal.",
+                "signHint": "+ und − sind nur Vorzeichen: Sie kennzeichnen x oder y als positiv oder negativ. Rechnen kann man damit nicht.",
                 "keypadLabel": "Interaktives Tastenfeld für Befehle",
                 "keys": {
                     "del": "Löschen",
-                    "enter": "Speichern"
+                    "enter": "Speichern",
+                    "positive": "positiv",
+                    "negative": "negativ"
                 },
                 "feedback": {
                     "chooseKind": "Wähle zuerst run oder jump",
@@ -531,6 +534,7 @@
                     "countDone": "Die Anzahl ist schon gesetzt. Drücke ;, um den nächsten Zug zu beginnen.",
                     "zeroZero": "x und y dürfen nicht beide 0 sein",
                     "countMin": "Die Anzahl muss mindestens 1 sein",
+                    "signOnly": "+ und − kennzeichnen nur x oder y als positiv oder negativ. Rechnen kann man damit nicht.",
                     "syntax": "\"{segment}\" kann nicht gelesen werden. Erwartet wird etwas wie run(1,0)n oder sym(jump(2,1)).",
                     "saved": "Gespeichert"
                 }

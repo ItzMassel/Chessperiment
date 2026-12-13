@@ -8,6 +8,9 @@ These are pure functions so they can be tested without a browser:
   deleteToken   what del / Backspace does (removes a whole part like "jump(", not one letter)
   parseNotation text -> moves, or the reason it is not valid
   formatMoves   moves -> text
+
+"+" and "-" are only the sign of x or y (positive / negative), never a calculation:
+run(1+1,2) or run(3-1,0) are rejected.
 */
 import type { Move } from "@/engine/vectorNotation";
 
@@ -19,7 +22,8 @@ export type FeedbackKey =
   | "finishBeforeNext"
   | "countDone"
   | "zeroZero"
-  | "countMin";
+  | "countMin"
+  | "signOnly";
 
 export type KeyResult = { value: string; caret: number } | { error: FeedbackKey };
 export type ParseResult =
@@ -37,7 +41,9 @@ export function formatMoves(moves: Move[]): string {
 
 // --- reading --------------------------------------------------------------------
 
-const MOVE = /^(?:(sym)\()?(run|jump)\((-?\d+),(-?\d+)\)(\d+|n)?(\))?$/;
+const MOVE = /^(?:(sym)\()?(run|jump)\(([+-]?\d+),([+-]?\d+)\)(\d+|n)?(\))?$/;
+// A sign behind a finished value (1-2, n+1) or a second sign (--1) would be arithmetic
+const CALCULATION = /[\dn)][+-]|[+-]{2}/;
 
 export function parseNotation(value: string): ParseResult {
   const moves: Move[] = [];
@@ -46,12 +52,14 @@ export function parseNotation(value: string): ParseResult {
     if (segment === "") continue;
 
     const match = MOVE.exec(segment);
+    if (CALCULATION.test(segment)) return { error: "signOnly" };
     // A closing ")" only belongs there when the move was opened with sym(
     if (!match || (match[6] && !match[1])) return { error: "syntax", segment };
 
     const [, modifier, kind, xText, yText, countText] = match;
-    const x = Number(xText);
-    const y = Number(yText);
+    // "+ 0" turns -0 into 0
+    const x = Number(xText) + 0;
+    const y = Number(yText) + 0;
     if (x === 0 && y === 0) return { error: "zeroZero" };
     if (countText === "0") return { error: "countMin" };
 
@@ -72,10 +80,12 @@ const insert = (value: string, start: number, end: number, text: string): KeyRes
 
 // States of the move that is being typed at the end of the text
 const OPEN_SYM = /^sym\($/;
-const OPEN_KIND = /^(?:sym\()?(?:run|jump)\($/;
-const AFTER_X = /^(?:sym\()?(?:run|jump)\((-?\d+),$/;
-const AFTER_Y = /^(?:sym\()?(?:run|jump)\(-?\d+,-?\d+\)$/;
-const AFTER_COUNT = /^(?:sym\()?(?:run|jump)\(-?\d+,-?\d+\)(\d+|n)$/;
+const OPEN_KIND = /^(?:sym\()?(?:run|jump)\([+-]?$/;
+const AFTER_X = /^(?:sym\()?(?:run|jump)\(([+-]?\d+),[+-]?$/;
+const AFTER_Y = /^(?:sym\()?(?:run|jump)\([+-]?\d+,[+-]?\d+\)$/;
+const AFTER_COUNT = /^(?:sym\()?(?:run|jump)\([+-]?\d+,[+-]?\d+\)(\d+|n)$/;
+// Text in front of the only two places that take a sign: x and y
+const SIGN_SLOT = /(?:run|jump)\(\s*(?:[+-]?\d+\s*,\s*)?$/;
 
 /** Closes parentheses that sym( left open, so a finished move can be followed by ";". */
 const closeOpen = (segment: string) => {
@@ -85,6 +95,24 @@ const closeOpen = (segment: string) => {
 };
 
 /**
+ * The + and - keys set the sign of x or y. They never add or subtract: anywhere else they are
+ * refused, and a sign that is already there is swapped instead of doubled.
+ */
+function applySign(value: string, start: number, end: number, sign: "+" | "-"): KeyResult {
+  const before = value.slice(0, start).replace(/[+-]$/, "");
+  if (!SIGN_SLOT.test(before)) return { error: "signOnly" };
+
+  // A selected number keeps its digits and only gets the new sign
+  const selected = value.slice(start, end).replace(/^[+-]/, "");
+  const number = /^\d+$/.test(selected) ? selected : "";
+  const after = value.slice(end);
+  const rest = number ? after : after.replace(/^[+-]/, "");
+
+  const head = before + sign + number;
+  return { value: head + rest, caret: head.length };
+}
+
+/**
  * What a keypad key does at the caret.
  * - At the end of the text it guides you through run(x,y)count and adds the punctuation.
  * - With a selection, or with the caret inside the text, it just replaces / inserts the key,
@@ -92,6 +120,7 @@ const closeOpen = (segment: string) => {
  */
 export function applyKey(value: string, start: number, end: number, key: string | number): KeyResult {
   const label = String(key);
+  if (label === "+" || label === "-") return applySign(value, start, end, label);
   if (start !== end || start < value.length) return insert(value, start, end, label);
 
   const cut = value.lastIndexOf(";");
@@ -158,7 +187,7 @@ export function applyKey(value: string, start: number, end: number, key: string 
  * (A browser would select "2,1" as one word, which would replace x and y together.)
  */
 export function tokenAt(value: string, index: number): { start: number; end: number } | null {
-  const tokens = [...value.matchAll(/[A-Za-z]+|-?\d+/g)].map((m) => ({
+  const tokens = [...value.matchAll(/[A-Za-z]+|[+-]?\d+/g)].map((m) => ({
     start: m.index ?? 0,
     end: (m.index ?? 0) + m[0].length,
   }));
@@ -186,7 +215,7 @@ export function deleteToken(value: string, start: number, end: number): { value:
     // an empty pair sym(|) or run(|) loses its closing parenthesis too
     if (after.startsWith(")")) after = after.slice(1);
   } else {
-    const pattern = [/-?\d+,$/, /-?\d+\)$/, /[A-Za-z]+$/, /-?\d+$/, /\s+$/]
+    const pattern = [/[+-]?\d+,$/, /[+-]?\d+\)$/, /[A-Za-z]+$/, /[+-]?\d+$/, /\s+$/]
       .map((p) => p.exec(before))
       .find(Boolean);
     if (pattern) removed = pattern[0].length;

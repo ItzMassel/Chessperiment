@@ -47,6 +47,22 @@ test("count 0 is rejected", typeKeys(["run", 1, 1, 0]).error, "countMin");
 test("a digit after n is rejected", typeKeys(["run", 1, 1, "n", 2]).error, "countDone");
 test("; before a move is finished is rejected", typeKeys(["run", 1, ";"]).error, "finishBeforeNext");
 
+// --- + and - are signs of x and y, not calculations ---------------------------------
+test("negative x and y", typeKeys(["jump", "-", 2, "-", 1]).value, "jump(-2,-1)");
+test("positive signs", typeKeys(["sym", "run", "+", 1, "+", 0, "n"]).value, "sym(run(+1,+0)n");
+test("a second sign replaces the first", typeKeys(["run", "+", "-", 1]).value, "run(-1,");
+test("a sign before a kind is refused", typeKeys(["-"]).error, "signOnly");
+test("a sign after a finished move is refused", typeKeys(["run", 1, 1, "-"]).error, "signOnly");
+test("a sign on the count is refused", typeKeys(["run", 1, 1, 2, "+"]).error, "signOnly");
+test("-0, -0 is still (0,0)", typeKeys(["run", "-", 0, "-", 0]).error, "zeroZero");
+test("a sign goes in front of an existing number", applyKey("run(1,1)", 4, 4, "-"), { value: "run(-1,1)", caret: 5 });
+test("the other sign swaps it", applyKey("run(-1,1)", 4, 4, "+"), { value: "run(+1,1)", caret: 5 });
+test("a caret after a sign swaps it too", applyKey("run(-1,1)", 5, 5, "+"), { value: "run(+1,1)", caret: 5 });
+test("a selected number only changes its sign", applyKey("run(1,-3)", 6, 8, "+"), { value: "run(1,+3)", caret: 8 });
+test("a sign between two digits is refused", applyKey("run(12,1)", 5, 5, "-"), { error: "signOnly" });
+test("del removes a signed number as one part", deleteToken("jump(2,-1)", 10, 10), { value: "jump(2,", caret: 7 });
+test("del removes a lone sign", deleteToken("run(-", 5, 5), { value: "run(", caret: 4 });
+
 // --- keypad with a selection or the caret inside: plain replace / insert ---------
 test("a selected digit is replaced", applyKey("run(1,1)n", 6, 7, 3), { value: "run(1,3)n", caret: 7 });
 test("a selected word is replaced", applyKey("run(1,1)n", 0, 3, "jump"), { value: "jump(1,1)n", caret: 4 });
@@ -107,6 +123,10 @@ const countOf = (text: string) => {
 test("a missing closing parenthesis of sym is accepted", countOf("sym(jump(2,1)"), 1);
 test("spaces and a trailing ; are fine", countOf(" run( 1 , 1 ) n ; "), 1);
 test("negative numbers", parseNotation("jump(-2,1)"), { moves: [{ kind: "jump", x: -2, y: 1 }] });
+test("positive signs are read", parseNotation("run(+1,+2)"), { moves: [{ kind: "run", x: 1, y: 2 }] });
+for (const text of ["run(1+1,2)", "run(3 - 1,0)", "run(--1,0)", "run(+-1,0)", "run(1,1)-1", "run(1,0)n+1"]) {
+  test(`${text} is a calculation and rejected`, parseNotation(text), { error: "signOnly" });
+}
 test("missing y is a syntax error", parseNotation("run(1)"), { error: "syntax", segment: "run(1)" });
 test("unknown kind is a syntax error", parseNotation("walk(1,1)"), { error: "syntax", segment: "walk(1,1)" });
 test("a stray closing parenthesis is a syntax error", parseNotation("jump(1,1))"), { error: "syntax", segment: "jump(1,1))" });

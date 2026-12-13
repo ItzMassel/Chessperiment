@@ -141,6 +141,7 @@ export default function MoveNotationPage({ moves: savedMoves, onUpdate }: { move
                             className="w-full resize-none rounded-2xl bg-stone-50 dark:bg-white/5 border border-stone-200 dark:border-white/10 px-4 py-3 font-mono text-sm text-stone-900 dark:text-white placeholder:text-stone-300 dark:placeholder:text-white/20 focus:outline-none focus:ring-2 focus:ring-amber-500"
                         />
                         <p className="mt-3 text-xs text-stone-400 dark:text-white/30">{t("editHint")}</p>
+                        <p className="mt-1 text-xs text-stone-400 dark:text-white/30">{t("signHint")}</p>
                     </div>
                     {feedback && (
                         <div className="bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-500 rounded-2xl px-6 py-4 text-sm font-bold">
@@ -158,10 +159,15 @@ type Tile = {
   label: string | number;
   wide?: boolean;
   variant?: "number" | "command" | "enter";
+  /** Set on the + and - keys: the word shown under the sign. */
+  sign?: "positive" | "negative";
 };
 
 const tiles: Tile[] = [
-  ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 0].map((n): Tile => ({ id: `number-${n}`, label: n })),
+  ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n): Tile => ({ id: `number-${n}`, label: n })),
+  { id: "sign-positive", label: "+", sign: "positive" },
+  { id: "number-0", label: 0 },
+  { id: "sign-negative", label: "-", sign: "negative" },
   { id: "command-run", label: "run", variant: "command" },
   { id: "command-jump", label: "jump", variant: "command" },
   { id: "command-sym", label: "sym", variant: "command" },
@@ -181,7 +187,7 @@ const variantClass = {
 
 export const Keyboard = ({ handlePressedButton }: { handlePressedButton: (label: string | number) => void }): JSX.Element => {
   const t = useTranslations("Editor.Piece.MoveNotation")
-  // run / jump / sym / n / ; are notation tokens and stay untranslated; del and enter are key captions.
+  // run / jump / sym / n / ; / + / - are notation tokens and stay untranslated; del and enter are key captions.
   const caption = (label: string | number) => (label === "del" || label === "enter" ? t(`keys.${label}`) : label)
   return (
     <div
@@ -195,9 +201,18 @@ export const Keyboard = ({ handlePressedButton }: { handlePressedButton: (label:
           // Keeps the caret and the selection in the text field while a key is pressed
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => handlePressedButton(tile.label)}
-          className={`${tile.wide ? "col-span-2" : ""} ${variantClass[tile.variant ?? "number"]} h-20 rounded-2xl text-2xl font-black transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500`}
+          className={`${tile.wide ? "col-span-3" : ""} ${variantClass[tile.variant ?? "number"]} h-20 rounded-2xl text-2xl font-black transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500`}
         >
-          {caption(tile.label)}
+          {tile.sign ? (
+            <span className="flex flex-col items-center leading-none">
+              <span>{tile.sign === "negative" ? "−" : "+"}</span>
+              <span className="mt-1 text-[10px] font-bold uppercase tracking-widest text-stone-500 dark:text-white/40">
+                {t(`keys.${tile.sign}`)}
+              </span>
+            </span>
+          ) : (
+            caption(tile.label)
+          )}
         </button>
       ))}
     </div>
