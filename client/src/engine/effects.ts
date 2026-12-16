@@ -137,8 +137,8 @@ export class EffectExecutor {
         const piece = board.getPiece(square);
         if (!piece) return;
         
-        // Create new piece with same position
-        const newPiece = Piece.create(
+        // Built from the project's definitions, so a custom piece keeps its moves, logic and picture
+        const newPiece = board.createPiece(
             `${piece.id}_transformed`,
             newType || piece.type,
             newColor || piece.color,

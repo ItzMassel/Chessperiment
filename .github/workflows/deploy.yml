@@ -17,6 +17,9 @@ jobs:
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
           script: |
+            # Stop at the first failed command, so a failed build never restarts the live site
+            set -e
+
             cd /opt/chessperiment/chessperiment
             git pull origin main
 

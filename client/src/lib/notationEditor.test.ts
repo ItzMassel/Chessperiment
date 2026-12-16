@@ -1,5 +1,5 @@
 // Run with:  npx tsx src/lib/notationEditor.test.ts   (from the client folder)
-import { applyKey, deleteToken, formatMoves, parseNotation, tokenAt } from "./notationEditor";
+import { applyKey, applyVariable, deleteToken, formatMoves, parseNotation, tokenAt } from "./notationEditor";
 
 let failed = 0;
 function test(label: string, actual: unknown, expected: unknown) {
@@ -119,6 +119,73 @@ for (const text of ["run(1,1)n", "run(1,0)n;run(-1,0)n;run(0,1)n", "sym(jump(2,1
   const parsed = parseNotation(text);
   test(`round trip ${text}`, "moves" in parsed ? formatMoves(parsed.moves) : parsed, text);
 }
+
+
+// --- variable counts -----------------------------------------------
+test("the same modifier twice is rejected", typeKeys(["sym", "sym"]).error, "modifierTwice");
+test("a digit is refused after a variable count", applyKey("run(1,0)1+reach", 15, 15, 3), { error: "countDone" });
+
+test("parse: a count from a variable", parseNotation("run(1,0)1+reach"), {
+  moves: [{ kind: "run", x: 1, y: 0, count: { base: 1, variable: "reach" } }],
+});
+test("parse: a count that is only a variable", parseNotation("run(1,0)reach"), {
+  moves: [{ kind: "run", x: 1, y: 0, count: { base: 0, variable: "reach" } }],
+});
+test("parse: a variable that starts with n is not the unlimited count", parseNotation("run(1,0)nitro"), {
+  moves: [{ kind: "run", x: 1, y: 0, count: { base: 0, variable: "nitro" } }],
+});
+test("parse: the same modifier twice is a syntax error", parseNotation("sym(sym(run(1,0)))"), {
+  error: "syntax", segment: "sym(sym(run(1,0)))",
+});
+test("parse: too many closing parentheses are a syntax error", parseNotation("run(1,0)n)"), { error: "syntax", segment: "run(1,0)n)" });
+test("parse: modifier left open is fine", parseNotation("sym(run(1,0)n"), { moves: [{ kind: "run", x: 1, y: 0, count: "n", modifier: "sym" }] });
+{
+  const text = "sym(run(1,1)n);sym(jump(2,1));run(1,0)1+reach;run(0,1)reach;run(0,-1)3";
+  const parsed = parseNotation(text);
+  test("format(parse(text)) gives the text back", "moves" in parsed ? formatMoves(parsed.moves) : "error", text);
+}
+
+// --- variables in x, y and the count ---------------------------------------------
+test("parse: a variable as x", parseNotation("run(reach,1)n"), {
+  moves: [{ kind: "run", x: { base: 0, variable: "reach" }, y: 1, count: "n" }],
+});
+test("parse: a negated variable as y", parseNotation("jump(2,-reach)"), {
+  moves: [{ kind: "jump", x: 2, y: { base: 0, variable: "reach", sign: -1 } }],
+});
+test("parse: number plus variable and number minus variable", parseNotation("jump(2+a,3-b)"), {
+  moves: [{ kind: "jump", x: { base: 2, variable: "a" }, y: { base: 3, variable: "b", sign: -1 } }],
+});
+test("parse: a negative number plus variable", parseNotation("jump(-2+a,1)"), {
+  moves: [{ kind: "jump", x: { base: -2, variable: "a" }, y: 1 }],
+});
+test("parse: variables in x and y of a sym move", parseNotation("sym(jump(r,1)2+s)"), {
+  moves: [{ kind: "jump", x: { base: 0, variable: "r" }, y: 1, count: { base: 2, variable: "s" }, modifier: "sym" }],
+});
+test("parse: two variables as 0,0 are not rejected (their value is not known yet)", "moves" in parseNotation("jump(a,b)"), true);
+{
+  const text = "run(reach,1)n;jump(2,-reach);jump(2+a,3-b);sym(jump(-2+a,1)2+s)";
+  const parsed = parseNotation(text);
+  test("format(parse(text)) gives variable text back", "moves" in parsed ? formatMoves(parsed.moves) : "error", text);
+}
+test("keys: a minus goes in front of x", typeKeys(["run", "-", 1, 2]), { value: "run(-1,2)" });
+test("keys: a minus goes in front of y", typeKeys(["run", 1, "-", 2]), { value: "run(1,-2)" });
+test("keys: a minus where it does not belong is an error", typeKeys(["run", 1, 1, "-"]), { value: "run(1,1)", error: "minusPosition" });
+test("keys: the tile fills x, y and the count in turn", (() => {
+  let v = "";
+  const press = (f: (s: string) => ReturnType<typeof applyKey>) => { const r = f(v); if ("error" in r) throw new Error(r.error); v = r.value; };
+  press((s) => applyKey(s, s.length, s.length, "run"));
+  press((s) => applyVariable(s, s.length, s.length, "reach"));
+  press((s) => applyKey(s, s.length, s.length, 0));
+  press((s) => applyKey(s, s.length, s.length, 2));
+  press((s) => applyVariable(s, s.length, s.length, "extra"));
+  return v;
+})(), "run(reach,0)2+extra");
+test("keys: a variable tile before choosing run is an error", applyVariable("", 0, 0, "reach"), { error: "chooseKind" });
+test("keys: a variable tile after n is an error", applyVariable("run(1,0)n", 9, 9, "reach"), { error: "countDone" });
+test("keys: a variable tile in the middle of the text just inserts the name", applyVariable("run(1,0)", 4, 5, "reach"), { value: "run(reach,0)", caret: 9 });
+test("del removes a whole variable with its comma", deleteToken("run(reach,", 10, 10), { value: "run(", caret: 4 });
+test("del removes a variable count with its base", deleteToken("run(1,0)2+reach", 15, 15), { value: "run(1,0)", caret: 8 });
+test("double-click selects a variable name as one part", tokenAt("run(my_var2,1)", 7), { start: 4, end: 11 });
 
 console.log(failed === 0 ? "\nALL PASS" : `\n${failed} FAILED`);
 process.exit(failed === 0 ? 0 : 1);

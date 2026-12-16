@@ -516,7 +516,8 @@
                 "title": "Move Notation",
                 "description": "Build moves with the keypad or type them. Click into the field to edit like any text.",
                 "currentMove": "Notation",
-                "editHint": "Select a part (double-click) and press a key to replace it. del removes a whole part like jump( at once.",
+                "editHint": "Select a part (double-click) and press a key to replace it. del removes a whole part like jump( at once. x, y and the count can also use a variable of this piece (the ones you make in the advanced piece editor): press its tile, or type run(reach,1)n, run(1,-reach) or run(1,0)1+reach, where 1+reach means one plus the current value of \"reach\". A variable that was never set counts as 0.",
+                "variablesLabel": "Piece variables",
                 "keypadLabel": "Interactive command keypad",
                 "keys": {
                     "del": "del",
@@ -527,11 +528,13 @@
                     "needNumber": "Enter a numeral value",
                     "nOnlyCount": "n can only be used as the count",
                     "symAtStart": "sym belongs at the very start of the notation.",
+                    "modifierTwice": "This modifier is already used on this move.",
                     "finishBeforeNext": "Finish the current move before starting a new one",
+                    "minusPosition": "A minus only goes in front of x or y, right after the bracket or the comma.",
                     "countDone": "The count is already set. Press ; to start the next move.",
                     "zeroZero": "x and y can't both be 0",
                     "countMin": "The count must be at least 1",
-                    "syntax": "Can't read \"{segment}\". Expected something like run(1,0)n or sym(jump(2,1)).",
+                    "syntax": "Can't read \"{segment}\". Expected something like run(1,0)n, sym(jump(2,1)) or run(1,0)1+reach.",
                     "saved": "Saved"
                 }
             },
