@@ -528,13 +528,14 @@
                     "needNumber": "Gib eine Zahl ein",
                     "nOnlyCount": "n kann nur als Anzahl verwendet werden",
                     "symAtStart": "sym gehört ganz an den Anfang der Notation.",
+                    "modifierAtStart": "sym, bounce und wrap gehören ganz an den Anfang eines Zugs.",
                     "modifierTwice": "Dieser Modifikator wird bei diesem Zug schon verwendet.",
                     "finishBeforeNext": "Beende den aktuellen Zug, bevor du einen neuen beginnst",
                     "minusPosition": "Ein Minus steht nur vor x oder y, direkt nach der Klammer oder dem Komma.",
                     "countDone": "Die Anzahl ist schon gesetzt. Drücke ;, um den nächsten Zug zu beginnen.",
                     "zeroZero": "x und y dürfen nicht beide 0 sein",
                     "countMin": "Die Anzahl muss mindestens 1 sein",
-                    "syntax": "\"{segment}\" kann nicht gelesen werden. Erwartet wird etwas wie run(1,0)n, sym(jump(2,1)) oder run(1,0)1+reach.",
+                    "syntax": "\"{segment}\" kann nicht gelesen werden. Erwartet wird etwas wie run(1,0)n, bounce(run(1,1)n), sym(jump(2,1)) oder run(1,0)1+reach.",
                     "saved": "Gespeichert"
                 }
             },

@@ -2,7 +2,7 @@
 # Text editing for the move notation
 
 The notation field is a plain text field holding e.g.  run(1,1)n;sym(jump(2,1))
-and, wrapped around a move, the modifier sym(.
+and, wrapped around a move, the modifiers sym( bounce( wrap(, e.g. bounce(run(1,1)n).
 x, y and the count can also use a variable of the piece (made in the advanced piece editor):
 run(reach,1)n  run(1,-reach)  run(1,0)2+reach  - "name" is its value, "2+name" two more than it.
 These are pure functions so they can be tested without a browser:
@@ -19,6 +19,7 @@ export type FeedbackKey =
   | "needNumber"
   | "nOnlyCount"
   | "symAtStart"
+  | "modifierAtStart"
   | "modifierTwice"
   | "minusPosition"
   | "finishBeforeNext"
@@ -45,11 +46,11 @@ function formatCount(count: Count | undefined): string {
 }
 
 /** Modifiers in the order they are written, outermost first. */
-const MODIFIERS = ["sym"] as const;
+const MODIFIERS = ["sym", "bounce", "wrap"] as const;
 type Modifier = (typeof MODIFIERS)[number];
 
 function modifiersOf(move: Move): Modifier[] {
-  return MODIFIERS.filter(() => move.modifier === "sym");
+  return MODIFIERS.filter((m) => (m === "sym" ? move.modifier === "sym" : move[m]));
 }
 
 export function formatMoves(moves: Move[]): string {
@@ -68,7 +69,7 @@ const NAME = String.raw`[A-Za-z_]\w*`;
 const COORD = String.raw`-?\d+[+-]${NAME}|-?${NAME}|-?\d+`;
 // A count is digits, n (unlimited), or [digits+]name for "that much plus the variable"
 const COUNT = String.raw`\d+|n(?!\w)|(?:\d+\+)?${NAME}`;
-const MOVE = new RegExp(String.raw`^((?:(?:sym)\()*)(run|jump)\((${COORD}),(${COORD})\)(${COUNT})?(\)*)$`);
+const MOVE = new RegExp(String.raw`^((?:(?:sym|bounce|wrap)\()*)(run|jump)\((${COORD}),(${COORD})\)(${COUNT})?(\)*)$`);
 
 export function parseNotation(value: string): ParseResult {
   const moves: Move[] = [];
@@ -80,7 +81,7 @@ export function parseNotation(value: string): ParseResult {
     if (!match) return { error: "syntax", segment };
 
     const [, prefix, kind, xText, yText, countText, closers] = match;
-    const mods = [...prefix.matchAll(/(sym)\(/g)].map((m) => m[1] as Modifier);
+    const mods = [...prefix.matchAll(/(sym|bounce|wrap)\(/g)].map((m) => m[1] as Modifier);
     // A closing ")" only belongs there when it closes a modifier that was opened, and each modifier is used once
     if (closers.length > mods.length || new Set(mods).size !== mods.length) return { error: "syntax", segment };
 
@@ -92,6 +93,8 @@ export function parseNotation(value: string): ParseResult {
     const move: Move = { kind, x, y };
     if (countText) move.count = parseCount(countText);
     if (mods.includes("sym")) move.modifier = "sym";
+    if (mods.includes("bounce")) move.bounce = true;
+    if (mods.includes("wrap")) move.wrap = true;
     moves.push(move);
   }
   return { moves };
@@ -120,8 +123,8 @@ const insert = (value: string, start: number, end: number, text: string): KeyRes
 });
 
 // States of the move that is being typed at the end of the text
-const PREFIX = String.raw`(?:(?:sym)\()*`;
-const OPEN_MODIFIERS = /^(?:(?:sym)\()+$/;
+const PREFIX = String.raw`(?:(?:sym|bounce|wrap)\()*`;
+const OPEN_MODIFIERS = /^(?:(?:sym|bounce|wrap)\()+$/;
 const OPEN_KIND = new RegExp(String.raw`^${PREFIX}(?:run|jump)\($`);
 const MINUS_X = new RegExp(String.raw`^${PREFIX}(?:run|jump)\(-$`);
 const AFTER_X = new RegExp(String.raw`^${PREFIX}(?:run|jump)\((${COORD}),$`);
@@ -171,13 +174,14 @@ export function applyKey(value: string, start: number, end: number, key: string 
     return { error: "needNumber" };
   }
 
-  if (label === "sym") {
+  if (label === "sym" || label === "bounce" || label === "wrap") {
+    const fail = label === "sym" ? "symAtStart" : "modifierAtStart";
     if (segment === "") return done(`${label}(`);
     if (OPEN_MODIFIERS.test(segment)) {
       return segment.includes(`${label}(`) ? { error: "modifierTwice" } : done(`${segment}${label}(`);
     }
     if (complete) return startOfNext(`${label}(`);
-    return { error: "symAtStart" };
+    return { error: fail };
   }
 
   if (label === "-") {
@@ -266,7 +270,7 @@ export function deleteToken(value: string, start: number, end: number): { value:
   let after = value.slice(start);
   let removed = 1;
 
-  const part = /(?:run|jump|sym)\($/.exec(before);
+  const part = /(?:run|jump|sym|bounce|wrap)\($/.exec(before);
   if (part) {
     removed = part[0].length;
     // an empty pair sym(|) or run(|) loses its closing parenthesis too
