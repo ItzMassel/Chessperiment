@@ -516,7 +516,8 @@
                 "title": "Zugnotation",
                 "description": "Baue Züge mit dem Tastenfeld oder tippe sie. Klicke ins Feld, um wie in jedem Text zu bearbeiten.",
                 "currentMove": "Notation",
-                "editHint": "Markiere einen Teil (Doppelklick) und drücke eine Taste, um ihn zu ersetzen. Löschen entfernt ein ganzes Teil wie jump( auf einmal.",
+                "editHint": "Wähle einen Teil aus (Doppelklick) und drücke eine Taste, um ihn zu ersetzen. del entfernt einen ganzen Teil wie jump( auf einmal. x, y und die Anzahl können auch eine Variable dieser Figur benutzen (die du im erweiterten Figureneditor anlegst): drücke ihre Taste oder tippe run(reach,1)n, run(1,-reach) oder run(1,0)1+reach, wobei 1+reach eins plus den aktuellen Wert von \"reach\" bedeutet. Eine Variable, die nie gesetzt wurde, zählt als 0.",
+                "variablesLabel": "Figurenvariablen",
                 "keypadLabel": "Interaktives Tastenfeld für Befehle",
                 "keys": {
                     "del": "Löschen",
@@ -527,11 +528,13 @@
                     "needNumber": "Gib eine Zahl ein",
                     "nOnlyCount": "n kann nur als Anzahl verwendet werden",
                     "symAtStart": "sym gehört ganz an den Anfang der Notation.",
+                    "modifierTwice": "Dieser Modifikator wird bei diesem Zug schon verwendet.",
                     "finishBeforeNext": "Beende den aktuellen Zug, bevor du einen neuen beginnst",
+                    "minusPosition": "Ein Minus steht nur vor x oder y, direkt nach der Klammer oder dem Komma.",
                     "countDone": "Die Anzahl ist schon gesetzt. Drücke ;, um den nächsten Zug zu beginnen.",
                     "zeroZero": "x und y dürfen nicht beide 0 sein",
                     "countMin": "Die Anzahl muss mindestens 1 sein",
-                    "syntax": "\"{segment}\" kann nicht gelesen werden. Erwartet wird etwas wie run(1,0)n oder sym(jump(2,1)).",
+                    "syntax": "\"{segment}\" kann nicht gelesen werden. Erwartet wird etwas wie run(1,0)n, sym(jump(2,1)) oder run(1,0)1+reach.",
                     "saved": "Gespeichert"
                 }
             },
