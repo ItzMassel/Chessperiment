@@ -127,6 +127,13 @@ export const PIECE_BLOCK_SCHEMA: Record<string, PieceBlockSchema> = {
             { id: 'side', kind: 'select', label: 'for', options: ['Same side', 'Opponent'] }
         ]
     },
+    'send-to-bench': {
+        isTrigger: false, hasNext: false,
+        sockets: [
+            { id: 'target', kind: 'select', label: 'Target', options: ['Selected Piece', 'Attacker'] },
+            { id: 'side', kind: 'select', label: 'to the bench of', options: ['Same side', 'Opponent'] }
+        ]
+    },
     'kill': {
         isTrigger: false, hasNext: false,
         sockets: [{ id: 'target', kind: 'select', label: 'Target', options: ['Selected Piece', 'Attacker'] }]

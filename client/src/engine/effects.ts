@@ -15,7 +15,7 @@ export type EffectPhase = 'pre-move' | 'on-move' | 'post-move' | 'blast' | 'afte
  * ALL game state changes must flow through the effect system.
  */
 export interface Effect {
-    type: 'transform' | 'remove' | 'spawn' | 'clone' | 'move' | 'slide' | 'setSquareState' | 'addSquareTag' | 'removeSquareTag' | 'cancelMove' | 'win' | 'explode';
+    type: 'transform' | 'remove' | 'spawn' | 'clone' | 'bench' | 'move' | 'slide' | 'setSquareState' | 'addSquareTag' | 'removeSquareTag' | 'cancelMove' | 'win' | 'explode';
     phase: EffectPhase;
     target: Square | string; // Square or piece ID
     params: Record<string, any>;
@@ -78,6 +78,10 @@ export class EffectExecutor {
             
             case 'clone':
                 this.executeClone(effect, board);
+                break;
+
+            case 'bench':
+                this.executeBench(effect, board);
                 break;
             
             case 'move':
@@ -227,6 +231,19 @@ export class EffectExecutor {
         piece.position = square;
         piece.hasMoved = true;
         board.setPiece(square, piece);
+    }
+
+    /**
+     * Takes `source`, the piece whose logic asked for it, off the board and puts it on the bench of
+     * its own side, or of the other one. Does nothing if the piece is not on the board any more.
+     */
+    private executeBench(effect: Effect, board: BoardClass): void {
+        const { source, sameSide } = effect.params;
+        // A transformation replaces the piece object, so look for the piece as it is now
+        const current = board.findPieceOnBoard(source.id, `${source.id}_transformed`);
+        if (!current) return;
+        const color = sameSide ? current.color : (current.color === 'white' ? 'black' : 'white');
+        board.sendToBench(current, color);
     }
 
     private executeMove(effect: Effect, board: BoardClass): void {
@@ -442,6 +459,18 @@ export class EffectFactory {
             phase,
             target: square,
             params: { source, pieceType, sameSide, offset }
+        };
+    }
+
+    /**
+     * Send a piece to the bench: its own side's, or with `sameSide` false the other side's.
+     */
+    static bench(source: Piece, sameSide: boolean, phase: EffectPhase = 'on-move'): Effect {
+        return {
+            type: 'bench',
+            phase,
+            target: source.position,
+            params: { source, sameSide }
         };
     }
 
