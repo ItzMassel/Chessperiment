@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { toast } from 'sonner';
 import { useAuth } from '@/context/AuthContext';
 import { useRouter } from '@/i18n/navigation';
 import { Project } from '@/types/Project';
@@ -134,7 +135,10 @@ export function useProject(projectId: string, options: UseProjectOptions = {}) {
                     LocalProjectStore.saveProject(updatedProject);
                 } else if (user) {
                     const result = await saveProjectAction(serializeForServer(updatedProject));
-                    if (!result.success) return false;
+                    if (!result.success) {
+                        toast.error(result.error || 'Failed to save project');
+                        return false;
+                    }
                 } else {
                     return false;
                 }
@@ -145,6 +149,7 @@ export function useProject(projectId: string, options: UseProjectOptions = {}) {
                 return true;
             } catch (error) {
                 console.error('Error saving project:', error);
+                toast.error(error instanceof Error ? error.message : 'Failed to save project');
                 return false;
             }
         };
@@ -178,11 +183,13 @@ export function useProject(projectId: string, options: UseProjectOptions = {}) {
             } else if (user) {
                 // For board data, we use a specific optimized action
                 const result = await saveProjectBoardAction(projectId, boardData);
+                if (!result.success) toast.error(result.error || 'Failed to save board');
                 return result.success;
             }
             return false;
         } catch (error) {
             console.error('Error saving board info:', error);
+            toast.error(error instanceof Error ? error.message : 'Failed to save board');
             return false;
         }
     }, [user, isGuest, projectId]);

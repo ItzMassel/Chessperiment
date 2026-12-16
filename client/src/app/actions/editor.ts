@@ -15,6 +15,15 @@ import {
 import { revalidatePath } from "next/cache";
 import { Project } from "@/types/Project";
 
+// Outside production (e.g. PR preview deploys), append the real error message so a
+// misconfigured preview environment (missing SUPABASE_DB_URL, a read-only DB connection,
+// etc.) is visible in the UI instead of silently failing behind a generic message.
+function describeServerError(error: unknown, fallback: string): string {
+    if (process.env.VERCEL_ENV === "production") return fallback;
+    const detail = error instanceof Error ? error.message : String(error);
+    return `${fallback}: ${detail}`;
+}
+
 /**
  * Server action to trigger lazy data migration for the authenticated user.
  */
@@ -132,7 +141,7 @@ export async function saveProjectAction(project: Project) {
         return { success: true, projectId };
     } catch (error) {
         console.error("Error saving project:", error);
-        return { success: false, error: "Failed to save project" };
+        return { success: false, error: describeServerError(error, "Failed to save project") };
     }
 }
 
@@ -154,11 +163,11 @@ export async function saveProjectBoardAction(projectId: string, boardData: {
     try {
         await saveProjectBoard(projectId, userId, boardData);
         revalidatePath(`/editor/${projectId}`);
-        // We don't necessarily need to revalidate /editor for board-only changes 
+        // We don't necessarily need to revalidate /editor for board-only changes
         // unless they affect the preview, but let's keep it for now.
         return { success: true };
     } catch (error) {
         console.error("Error saving board data:", error);
-        return { success: false, error: "Failed to save board" };
+        return { success: false, error: describeServerError(error, "Failed to save board") };
     }
 }
