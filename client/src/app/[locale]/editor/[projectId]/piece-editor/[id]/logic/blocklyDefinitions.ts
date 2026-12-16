@@ -33,7 +33,12 @@ function cloneFieldOptions(): [string, string][] {
     ];
 }
 
-export type SocketKind = 'select' | 'text' | 'variable' | 'value-number' | 'value-text';
+// What the transformation block can turn a piece into: a standard type or a custom piece
+function transformFieldOptions(): [string, string][] {
+    return byFieldOptions().filter(([, value]) => value !== 'Any');
+}
+
+export type SocketKind ='select' | 'text' | 'variable' | 'value-number' | 'value-text';
 
 export interface PieceSocketSchema {
     id: string;
@@ -94,7 +99,7 @@ export const PIECE_BLOCK_SCHEMA: Record<string, PieceBlockSchema> = {
     },
     'transformation': {
         isTrigger: false, hasNext: true,
-        sockets: [{ id: 'target', kind: 'select', options: ['Pawn', 'Knight', 'Bishop', 'Rook', 'Queen', 'King'] }]
+        sockets: [{ id: 'target', kind: 'select', menu: transformFieldOptions }]
     },
     'modify-var': {
         isTrigger: false, hasNext: true,

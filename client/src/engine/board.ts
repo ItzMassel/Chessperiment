@@ -10,6 +10,9 @@ import { BoardTopology } from './topology';
 import { EffectExecutor } from './effects';
 import { LogicRunner } from './logic/LogicRunner';
 
+// The standard game screens send a promotion as its chess letter
+const PROMOTION_CODES: Record<string, string> = { q: 'Queen', r: 'Rook', b: 'Bishop', n: 'Knight' };
+
 /** A custom piece as the project stores it. */
 export interface PieceDefinition {
     id?: string;
@@ -321,8 +324,11 @@ export class BoardClass {
                 || sharedAtDest.some(p => p.color !== piece.color && p.id !== piece.id);
 
             let pieceToMove = piece;
-            if (promotion) {
-                const newPiece = Piece.create(`${piece.id}_promo`, promotion as any, piece.color, to);
+            // The promotion comes from the player, so it only counts for a pawn reaching the far row
+            if (promotion && this.isPromotionMove(from, to)) {
+                // Built from the project's definitions. It keeps the pawn's id and square, so that
+                // logic run during this move acts on the piece that is still standing there
+                const newPiece = this.createPiece(piece.id, PROMOTION_CODES[promotion] || promotion, piece.color, from);
                 if (newPiece) pieceToMove = newPiece;
             }
 
@@ -435,7 +441,9 @@ export class BoardClass {
 
             // Logic killed the moving piece (or changed it while blocking the move): the move is spent.
             const killed = !this.getPiece(from);
-            if (killed || ((movePrevented || capturePrevented) && this.getPiece(from) !== pieceToMove)) {
+            // A blocked promotion still has the pawn itself on `from`, which is no change.
+            const changed = this.getPiece(from) !== pieceToMove && this.getPiece(from) !== piece;
+            if (killed || ((movePrevented || capturePrevented) && changed)) {
                 if (killed) this._leaveSquare(from, pieceToMove);
                 this.stateManager.addMoveToHistory(from, to, pieceToMove.id);
                 executor.processPhase('blast', this);

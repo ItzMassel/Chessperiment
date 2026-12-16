@@ -211,6 +211,76 @@ check('an offset still counts from the landing square after a transformation', (
     assert.equal(at(board, 'e6')!.type, 'Alien Pawn');
 });
 
+const transformInto = (target: string) => [trigger('on-move', 'tr'), effect('tr', 'transformation', { target })];
+
+check('transforming into a custom piece gives it its moves, logic and picture', () => {
+    const egg: PieceDefinition = { id: 'x1', name: 'Egg', moves: anyDirection, logic: onMove(), imageWhite: 'we.png', imageBlack: 'be.png' };
+    const board = boardWith([alien('a', 'black', 'd5', transformInto('Egg'))], [egg]);
+    board.movePiece('d5', 'd4');
+    const made = at(board, 'd4')!;
+    assert.equal(made.type, 'Egg');
+    assert.equal(made.color, 'black');
+    assert.equal(made.image, 'be.png');
+    assert.deepEqual(made.logic, egg.logic);
+    assert.equal(made.isValidMove('d4', 'd3', board), true);
+});
+
+check('transforming into a redesigned standard piece uses the project\'s design', () => {
+    const queen: PieceDefinition = { id: 'x2', name: 'Queen', moves: anyDirection, logic: [], imageWhite: 'my-queen.png' };
+    const board = boardWith([alien('a', 'white', 'd4', transformInto('Queen'))], [queen]);
+    board.movePiece('d4', 'd5');
+    assert.equal(at(board, 'd5')!.image, 'my-queen.png');
+});
+
+check('transforming into a piece that no longer exists changes nothing', () => {
+    const board = boardWith([alien('a', 'white', 'd4', transformInto('Deleted'))]);
+    board.movePiece('d4', 'd5');
+    assert.equal(at(board, 'd5')!.type, 'Alien Pawn');
+});
+
+const pawnOn = (square: Square) => Piece.create('p', 'pawn', 'white', square)!;
+
+check('promotion builds the project\'s own queen, from a name or a chess letter', () => {
+    const queen: PieceDefinition = { id: 'x2', name: 'Queen', moves: anyDirection, logic: [], imageWhite: 'my-queen.png' };
+    for (const promotion of ['q', 'Queen', 'queen']) {
+        const board = boardWith([pawnOn('d7')], [queen]);
+        board.movePiece('d7', 'd8', promotion);
+        assert.equal(at(board, 'd8')!.image, 'my-queen.png', promotion);
+    }
+
+    const standard = boardWith([pawnOn('d7')]);
+    standard.movePiece('d7', 'd8', 'n');
+    assert.equal(standard.getPiece('d8')!.type, 'knight');
+});
+
+check('logic of the promoted piece acts on the piece, not on what it captures', () => {
+    const egg: PieceDefinition = { name: 'Egg', moves: anyDirection, logic: [] };
+    const queen: PieceDefinition = { name: 'Queen', moves: anyDirection, logic: transformInto('Egg') };
+    const board = boardWith([pawnOn('d7'), Piece.create('r', 'rook', 'black', 'e8')!], [queen, egg]);
+    board.movePiece('d7', 'e8', 'q');
+    assert.equal(at(board, 'e8')!.type, 'Egg');
+    assert.equal(at(board, 'e8')!.color, 'white');
+    assert.equal(at(board, 'd7'), null);
+});
+
+check('a blocked promotion move leaves the pawn and does not use up the turn', () => {
+    const blocker = [trigger('on-is-captured', 'p', { by: 'Any' }), effect('p', 'prevent', { action: 'Jump Back' })];
+    const board = boardWith([pawnOn('d7'), alien('a', 'black', 'e8', blocker)]);
+    assert.equal(board.movePiece('d7', 'e8', 'q'), false);
+    assert.equal(board.getPiece('d7')!.type, 'pawn');
+    assert.equal(board.getHistory().length, 0);
+});
+
+check('a promotion is ignored unless a pawn reaches the far row', () => {
+    const early = boardWith([pawnOn('d5')]);
+    early.movePiece('d5', 'd6', 'q');
+    assert.equal(early.getPiece('d6')!.type, 'pawn');
+
+    const rook = boardWith([Piece.create('r', 'rook', 'white', 'd7')!]);
+    rook.movePiece('d7', 'd8', 'q');
+    assert.equal(rook.getPiece('d8')!.type, 'rook');
+});
+
 check('undo removes the copy', () => {
     const board = boardWith([alien('a', 'white', 'd4', onMove())]);
     board.movePiece('d4', 'd5');

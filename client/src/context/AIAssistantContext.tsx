@@ -288,7 +288,7 @@ export function AIAssistantProvider({ projectId, children }: AIAssistantProvider
         { id: 'on-var', type: 'trigger', label: 'onVar', sockets: [{ id: 'varName', type: 'text' }, { id: 'op', type: 'select', options: ['==', '!=', '>', '<', '>=', '<='] }, { id: 'value', type: 'text' }] },
         { id: 'cooldown', type: 'effect', label: 'cooldown', sockets: [{ id: 'duration', type: 'number' }, { id: 'unit', type: 'select', options: ['seconds', 'half-moves', 'full-moves'] }] },
         { id: 'clone', type: 'effect', label: 'clone', sockets: [{ id: 'piece', type: 'select', options: ['This piece', 'Pawn', 'Knight', 'Bishop', 'Rook', 'Queen', 'a custom piece name'] }, { id: 'where', type: 'select', options: ['Where it came from', 'Offset'] }, { id: 'right', type: 'number' }, { id: 'forward', type: 'number' }, { id: 'side', type: 'select', options: ['Same side', 'Opponent'] }] },
-        { id: 'transformation', type: 'effect', label: 'transformation', sockets: [{ id: 'target', type: 'select', options: ['Pawn', 'Knight', 'Bishop', 'Rook', 'Queen', 'King'] }] },
+        { id: 'transformation', type: 'effect', label: 'transformation', sockets: [{ id: 'target', type: 'select', options: ['Pawn', 'Knight', 'Bishop', 'Rook', 'Queen', 'King', 'a custom piece name'] }] },
         { id: 'modify-var', type: 'effect', label: 'modVar', sockets: [{ id: 'varName', type: 'text' }, { id: 'op', type: 'select', options: ['+=', '-=', '='] }, { id: 'value', type: 'number' }] },
         { id: 'prevent', type: 'effect', label: 'prevent', sockets: [] },
         { id: 'kill', type: 'terminal', label: 'kill', sockets: [{ id: 'target', type: 'select', options: ['Selected Piece', 'Attacker'] }] },
