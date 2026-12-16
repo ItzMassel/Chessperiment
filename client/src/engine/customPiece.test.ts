@@ -115,5 +115,46 @@ const LEGACY_KNIGHT_2_1 = [
   test("the saved moves survive validation and cloning untouched", JSON.stringify(piece.rules), before);
 }
 
+
+// --- a rook that reaches one square further for every piece it captures -------------------
+{
+  const REACH_RULES = [
+    { kind: "run", modifier: "sym", x: 0, y: 1, count: { base: 1, variable: "reach" } },
+  ];
+  const REACH_LOGIC = [
+    { id: "on-captured", type: "trigger", instanceId: "t1", socketValues: { by: "Any" }, childId: "m1", checkFrequency: "every-move" },
+    { id: "modify-var", type: "effect", instanceId: "m1", socketValues: { varName: { type: "variable", name: "reach", variableOnly: true }, op: "+=", value: 1 }, childId: null },
+  ];
+  const board = boardWith(b => {
+    put(b, sq(0, 1), "black", [], "pawn");
+    put(b, sq(0, 3), "black", [], "pawn");
+  });
+  const rook = Piece.create("rook-1", "arcade_rook", "white", sq(0, 0), REACH_RULES, REACH_LOGIC, "arcade_rook") as CustomPiece;
+  board.setPiece(sq(0, 0), rook);
+  test("a growing rook starts with one square", reachable(rook, board), [sq(0, 1), sq(1, 0)].sort());
+  test("the first capture succeeds", board.movePiece(sq(0, 0), sq(0, 1)), true);
+  test("a capture raises the variable", rook.variables["reach"], 1);
+  test("after one capture the rook reaches two squares (and captures at the end of them)", reachable(rook, board), [sq(0, 0), sq(0, 2), sq(0, 3), sq(1, 1), sq(2, 1)].sort());
+  test("a clone keeps the grown reach", reachable(rook.clone() as CustomPiece, board), [sq(0, 0), sq(0, 2), sq(0, 3), sq(1, 1), sq(2, 1)].sort());
+}
+
+// --- a variable in x: a jumper that goes one file further after every move ---------------
+{
+  const RULES = [{ kind: "jump", x: { base: 1, variable: "steps" }, y: 0 }];
+  const LOGIC = [
+    { id: "on-move", type: "trigger", instanceId: "t1", socketValues: {}, childId: "m1", checkFrequency: "every-move" },
+    { id: "modify-var", type: "effect", instanceId: "m1", socketValues: { varName: { type: "variable", name: "steps", variableOnly: true }, op: "+=", value: 1 }, childId: null },
+  ];
+  const board = boardWith(() => {});
+  const jumper = Piece.create("j-1", "jumper", "white", sq(0, 0), RULES, LOGIC, "jumper") as CustomPiece;
+  board.setPiece(sq(0, 0), jumper);
+  test("a variable x starts at its base", reachable(jumper, board), [sq(1, 0)]);
+  test("the first move succeeds", board.movePiece(sq(0, 0), sq(1, 0)), true);
+  test("every move raises the variable", jumper.variables["steps"], 1);
+  test("the next jump is one file longer", reachable(jumper, board), [sq(3, 0)]);
+  test("the second move succeeds", board.movePiece(sq(1, 0), sq(3, 0)), true);
+  test("and it keeps growing", reachable(jumper, board), [sq(6, 0)]);
+}
+
 console.log(failed === 0 ? "\nALL PASS" : `\n${failed} FAILED`);
 process.exit(failed === 0 ? 0 : 1);

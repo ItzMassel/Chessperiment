@@ -2,6 +2,7 @@
 import React from 'react';
 import { useTranslations } from 'next-intl';
 import { LayoutTemplate, Grid3x3, Square, Maximize } from 'lucide-react';
+import { getStandardChessPieces } from '@/lib/standard-chess';
 
 interface BoardPresetsProps {
     onSelectPreset: (preset: { rows: number, cols: number, activeSquares: string[], placedPieces: Record<string, any> }) => void;
@@ -9,24 +10,6 @@ interface BoardPresetsProps {
 
 export default function BoardPresets({ onSelectPreset }: BoardPresetsProps) {
     const t = useTranslations('Editor.Board');
-
-    const getStandardPieces = () => {
-        const pieces: Record<string, { type: string, color: string }> = {};
-        const backRow = ['Rook', 'Knight', 'Bishop', 'Queen', 'King', 'Bishop', 'Knight', 'Rook'];
-
-        // Black pieces (Top, y=0,1)
-        backRow.forEach((type, x) => {
-            pieces[`${x},0`] = { type, color: 'black' };
-            pieces[`${x},1`] = { type: 'Pawn', color: 'black' };
-        });
-
-        // White pieces (Bottom, y=7,6)
-        backRow.forEach((type, x) => {
-            pieces[`${x},7`] = { type, color: 'white' };
-            pieces[`${x},6`] = { type: 'Pawn', color: 'white' };
-        });
-        return pieces;
-    };
 
     const getActiveSquares = (rows: number, cols: number) => {
         const squares: string[] = [];
@@ -42,7 +25,7 @@ export default function BoardPresets({ onSelectPreset }: BoardPresetsProps) {
         {
             name: t('standardBoard'),
             icon: <LayoutTemplate size={18} />,
-            data: { rows: 8, cols: 8, activeSquares: getActiveSquares(8, 8), placedPieces: getStandardPieces() }
+            data: { rows: 8, cols: 8, activeSquares: getActiveSquares(8, 8), placedPieces: getStandardChessPieces() }
         },
         {
             name: t('emptyBoard'),

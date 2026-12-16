@@ -178,5 +178,45 @@ test(
   test("the saved moves are never modified", JSON.stringify(saved), before);
 }
 
+
+// --- count from a variable ------------------------------------------------------
+{
+  const reach: Move[] = [{ kind: "run", x: 1, y: 0, count: { base: 1, variable: "reach" } }];
+  const walk = (vars?: Record<string, unknown>) =>
+    getLegalMoves(makeBoard(8, 1), { x: 0, y: 0 }, "white", reach, vars).map(keyOf).join(" ");
+  test("a variable count is the base when the variable was never set", walk(), "1,0");
+  test("a variable count adds the variable to the base", walk({ reach: 2 }), "1,0 2,0 3,0");
+  test("a variable count ignores a text value", walk({ reach: "abc" }), "1,0");
+  test("a negative variable cannot take the count below 0", walk({ reach: -5 }), "");
+  test(
+    "a count without a base is just the variable",
+    getLegalMoves(makeBoard(8, 1), { x: 0, y: 0 }, "white", [{ kind: "run", x: 1, y: 0, count: { base: 0, variable: "r" } }], { r: 2 }).map(keyOf).join(" "),
+    "1,0 2,0",
+  );
+}
+
+// --- x and y from a variable ----------------------------------------------------
+{
+  const at = (moves: Move[], vars?: Record<string, unknown>, from: Coord = { x: 3, y: 3 }) =>
+    sorted(getLegalMoves(makeBoard(8, 8), from, "white", moves, vars));
+  const jump = (x: Move["x"], y: Move["y"], extra: Partial<Move> = {}): Move => ({ kind: "jump", x, y, ...extra });
+  test("a variable x uses its value", at([jump({ base: 0, variable: "r" }, 1)], { r: 2 }), "5,4");
+  test("a variable x that was never set counts as 0", at([jump({ base: 2, variable: "r" }, 1)]), "5,4");
+  test("a negated variable goes the other way", at([jump({ base: 0, variable: "r", sign: -1 }, 0)], { r: 2 }), "1,3");
+  test("base minus variable", at([jump({ base: 3, variable: "r", sign: -1 }, 0)], { r: 1 }), "5,3");
+  test("a variable y goes in the facing direction of the piece", at([jump(0, { base: 0, variable: "r" })], { r: 2 }), "3,5");
+  test(
+    "sym works with a variable coordinate",
+    at([jump({ base: 0, variable: "r" }, 1, { modifier: "sym" })], { r: 2 }),
+    "1,2 | 1,4 | 2,1 | 2,5 | 4,1 | 4,5 | 5,2 | 5,4",
+  );
+  test("a coordinate that comes to 0,0 gives no move", at([jump({ base: 0, variable: "r" }, 0)], { r: 0 }), "");
+  test("a text value counts as 0", at([jump({ base: 1, variable: "r" }, 0)], { r: "abc" }), "4,3");
+  test("a run can use variables for direction and count", at([{ kind: "run", x: { base: 0, variable: "dx" }, y: 0, count: 2 }], { dx: 1 }), "4,3 | 5,3");
+  test("expandMoves keeps a variable move and its sym for later", JSON.stringify(expandMoves([jump({ base: 0, variable: "r" }, 1, { modifier: "sym" })]).map((m) => m.modifier)), '["sym"]');
+  test("isNotationMove accepts a variable coordinate", String(isNotationMove(jump({ base: 0, variable: "r" }, 1))), "true");
+  test("isNotationMove rejects a half-made variable", String(isNotationMove({ kind: "jump", x: { variable: "r" }, y: 1 })), "false");
+}
+
 console.log(failed === 0 ? "\nALL PASS" : `\n${failed} FAILED`);
 process.exit(failed === 0 ? 0 : 1);
