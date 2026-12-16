@@ -797,6 +797,26 @@
         "changesText": "We may update this privacy policy from time to time to reflect changes in our data processing practices or legal requirements. The current version is always available on this page. We encourage you to review it periodically."
     },
     "SEO": {
+        "Social": {
+            "type": {
+                "game": "Game",
+                "board": "Board",
+                "pieces": "Piece set"
+            },
+            "by": "by {creator}",
+            "rating": "{rating} / 5 · {count, plural, one {# rating} other {# ratings}}",
+            "itemDescription": "{type} by {creator} on Chessperiment.",
+            "creator": "Creator",
+            "creatorTitle": "{creator} - Creator Profile",
+            "creatorDescription": "Check out games, boards and pieces by {creator} on Chessperiment.",
+            "creations": "{count, plural, one {# creation} other {# creations}}",
+            "playTitle": "Play a custom chess variant",
+            "playDescription": "Custom pieces, custom boards, custom rules. Play in your browser.",
+            "playItemTitle": "Play {name}",
+            "inviteTitle": "You're invited to a chess variant",
+            "inviteDescription": "Open the link to join the game in your browser.",
+            "inviteItemTitle": "Join a game of {name}"
+        },
         "About": {
             "title": "About Chessperiment — Free Chess Variant Creator & Abstract Strategy Game Engine",
             "description": "Chessperiment is not a template library — it's real customization. A free, browser-based game design engine for creating custom chess variants and abstract strategy games. Compare Chessperiment with Chess Remix, ChessCraft, Tabletop Simulator, and PyChess."

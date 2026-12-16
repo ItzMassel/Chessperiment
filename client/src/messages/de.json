@@ -797,6 +797,26 @@
         "changesText": "Wir können diese Datenschutzerklärung von Zeit zu Zeit aktualisieren, um Änderungen unserer Datenverarbeitungspraktiken oder gesetzlichen Anforderungen Rechnung zu tragen. Die aktuelle Fassung ist stets auf dieser Seite abrufbar. Wir empfehlen Ihnen, sie regelmäßig zu überprüfen."
     },
     "SEO": {
+        "Social": {
+            "type": {
+                "game": "Spiel",
+                "board": "Brett",
+                "pieces": "Figurenset"
+            },
+            "by": "von {creator}",
+            "rating": "{rating} / 5 · {count, plural, one {# Bewertung} other {# Bewertungen}}",
+            "itemDescription": "{type} von {creator} auf Chessperiment.",
+            "creator": "Ersteller",
+            "creatorTitle": "{creator} - Ersteller-Profil",
+            "creatorDescription": "Entdecke Spiele, Bretter und Figuren von {creator} auf Chessperiment.",
+            "creations": "{count, plural, one {# Werk} other {# Werke}}",
+            "playTitle": "Spiele eine eigene Schachvariante",
+            "playDescription": "Eigene Figuren, eigene Bretter, eigene Regeln. Direkt im Browser.",
+            "playItemTitle": "{name} spielen",
+            "inviteTitle": "Du bist zu einer Schachvariante eingeladen",
+            "inviteDescription": "Öffne den Link, um im Browser mitzuspielen.",
+            "inviteItemTitle": "Spiel eine Partie {name} mit"
+        },
         "About": {
             "title": "Über Chessperiment — Kostenlose Schachvarianten- & Abstrakte Strategiespiel-Engine",
             "description": "Chessperiment ist keine Vorlagen-Sammlung — es bietet echte Anpassbarkeit. Eine kostenlose browserbasierte Game-Design-Engine zum Erstellen individueller Schachvarianten und abstrakter Strategiespiele. Vergleiche Chessperiment mit Chess Remix, ChessCraft, Tabletop Simulator und PyChess."
