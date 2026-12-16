@@ -517,6 +517,8 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
                 benchPieces
             );
             newBoard.pieceDefinitions = customPieces;
+            // Online games have no way to drop pieces yet, so a piece sent to the bench is removed there
+            newBoard.benchEnabled = !isOnline;
 
             const newGame = new Game(newBoard);
             setGame(newGame);
@@ -957,6 +959,7 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
             hydratedBench
         );
         restoredBoard.pieceDefinitions = activeProject.customPieces || [];
+        restoredBoard.benchEnabled = !isOnline;
 
         const restoredGame = new Game(restoredBoard);
         setGame(restoredGame);
@@ -1284,8 +1287,10 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
     const allFiles = Array.from({ length: bW }, (_, i) => String.fromCharCode(97 + i));
     const allRanks = Array.from({ length: bH }, (_, i) => String(bH - i));
 
-    // The bench is shown whenever the project has one (and the game isn't online, see onlineNote).
-    const projectHasBench = (activeProject.benchPieces?.length ?? 0) > 0;
+    // The bench is shown whenever the project has one or a piece can be sent there (and the game
+    // isn't online, see onlineNote). Showing it from the start keeps the board from jumping later.
+    const projectHasBench = (activeProject.benchPieces?.length ?? 0) > 0
+        || (activeProject.customPieces || []).some((cp: any) => Array.isArray(cp?.logic) && cp.logic.some((b: any) => b?.id === 'send-to-bench'));
     const showBench = !isOnline && projectHasBench;
     const selectedBench = selectedBenchId ? bench.find(p => p.id === selectedBenchId) ?? null : null;
 

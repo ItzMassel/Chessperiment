@@ -291,6 +291,7 @@ export function AIAssistantProvider({ projectId, children }: AIAssistantProvider
         { id: 'transformation', type: 'effect', label: 'transformation', sockets: [{ id: 'target', type: 'select', options: ['Pawn', 'Knight', 'Bishop', 'Rook', 'Queen', 'King'] }] },
         { id: 'modify-var', type: 'effect', label: 'modVar', sockets: [{ id: 'varName', type: 'text' }, { id: 'op', type: 'select', options: ['+=', '-=', '='] }, { id: 'value', type: 'number' }] },
         { id: 'prevent', type: 'effect', label: 'prevent', sockets: [] },
+        { id: 'send-to-bench', type: 'terminal', label: 'bench', sockets: [{ id: 'target', type: 'select', options: ['Selected Piece', 'Attacker'] }, { id: 'side', type: 'select', options: ['Same side', 'Opponent'] }] },
         { id: 'kill', type: 'terminal', label: 'kill', sockets: [{ id: 'target', type: 'select', options: ['Selected Piece', 'Attacker'] }] },
         { id: 'explode', type: 'terminal', label: 'explode', sockets: [{ id: 'radius', type: 'number' }] },
         { id: 'win', type: 'terminal', label: 'win', sockets: [] }

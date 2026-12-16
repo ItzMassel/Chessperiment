@@ -1091,6 +1091,6 @@
         "clear": "Clear bench",
         "selectToDrop": "Pick an empty square to drop {piece}. A drop uses your turn.",
         "dropLog": "Drop: {piece} → {square}",
-        "onlineNote": "The bench isn't available in online games yet, so its pieces are left out."
+        "onlineNote": "The bench isn't available in online games yet: its pieces are left out, and pieces sent to it are removed."
     }
 }

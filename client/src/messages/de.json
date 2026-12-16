@@ -1091,6 +1091,6 @@
         "clear": "Bank leeren",
         "selectToDrop": "Wähle ein leeres Feld, um {piece} zu setzen. Das Setzen zählt als dein Zug.",
         "dropLog": "Gesetzt: {piece} → {square}",
-        "onlineNote": "Die Bank gibt es in Online-Partien noch nicht, ihre Figuren fehlen deshalb."
+        "onlineNote": "Die Bank gibt es in Online-Partien noch nicht: Ihre Figuren fehlen, und Figuren, die dorthin geschickt werden, werden entfernt."
     }
 }

@@ -46,6 +46,7 @@ This is a Scratch-like visual block editor. Blocks chain together: Trigger → E
 
 **Terminals (purple):**
 - kill(target: Selected Piece | Attacker)
+- send-to-bench(target: Selected Piece | Attacker, side: 'Same side' | 'Opponent') - takes the piece off the board onto the bench of its own side, or of the opponent so that they can drop it later
 - explode(radius) - area damage
 - win - declare winner
 

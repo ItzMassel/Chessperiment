@@ -40,6 +40,12 @@ export class BoardClass {
     public pieceDefinitions: PieceDefinition[] = [];
     /** Set by the first "win" piece logic announces; the game server ends the game on it. */
     public winner?: 'white' | 'black';
+    /**
+     * Whether the players of this board can drop pieces from the bench. Only then does the "bench"
+     * piece logic put a piece there; on any other board it just removes the piece, so nothing ends
+     * up waiting where nobody can reach it.
+     */
+    public benchEnabled = false;
 
     constructor(initialPieces?: Record<Square, Piece | null>, activeSquares?: Square[], width: number = 8, height: number = 8, gridType: 'square' | 'hex' = 'square', squareLogic?: Record<Square, SquareLogic>, benchPieces?: Piece[]) {
         this.width = width;
@@ -587,6 +593,63 @@ export class BoardClass {
         this.stateManager.addToBench(piece);
     }
 
+    /** A piece on the board by id, also one that shares a square with another. */
+    findPieceOnBoard(...ids: string[]): Piece | null {
+        const squares = this.getSquares();
+        for (const square in squares) {
+            const found = squares[square as Square];
+            if (found && ids.includes(found.id)) return found;
+        }
+        for (const square in squares) {
+            const found = this.getSharedPieces(square as Square).find(p => ids.includes(p.id));
+            if (found) return found;
+        }
+        return null;
+    }
+
+    /** A king can only wait on its own bench: a second king for the other side would escape check. */
+    canJoinBench(piece: Piece, toColor: 'white' | 'black' = piece.color): boolean {
+        return !(this.benchEnabled && toColor !== piece.color && piece.type.toLowerCase() === 'king');
+    }
+
+    /**
+     * Take a piece off the board and put it on the bench of `toColor` (its own side by default), from
+     * where that player can drop it again. On a bench of the other side the piece changes color.
+     * Returns false if nothing happened: the piece is not on the board, or it is a king that would
+     * join the other side (check only tracks one king per side).
+     * Without a bench to put it on (see `benchEnabled`) the piece is simply removed.
+     */
+    sendToBench(piece: Piece, toColor: 'white' | 'black' = piece.color): boolean {
+        const square = piece.position;
+        const isPrimary = this.getPiece(square)?.id === piece.id;
+        const isShared = !isPrimary && this.getSharedPieces(square).some(p => p.id === piece.id);
+        if (!isPrimary && !isShared) return false;
+        if (!this.canJoinBench(piece, toColor)) return false;
+
+        if (isPrimary) this._leaveSquare(square, piece);
+        else this.stateManager.removeSharedPiece(square, piece.id);
+
+        if (!this.benchEnabled) {
+            this.triggerEffect('kill', square);
+            return true;
+        }
+
+        let benched = piece;
+        if (toColor !== piece.color) {
+            // The other side gets its own copy: the color is part of the piece
+            benched = piece.clone() as Piece;
+            benched.id = `${piece.id.replace(/_bench_\d+$/, '')}_bench_${this.getHistory().length}`;
+            benched.color = toColor;
+            if (benched instanceof CustomPiece) {
+                // The picture depends on the side
+                const definition = this.findPieceDefinition(benched.type) || this.findPieceDefinition(benched.name);
+                if (definition) benched.image = toColor === 'white' ? definition.imageWhite : definition.imageBlack;
+            }
+        }
+        this.addToBench(benched);
+        return true;
+    }
+
     /**
      * A pawn dropped on its promotion rank could never promote or move, so square
      * boards don't allow it. (Hex boards have no fixed promotion rank.)
@@ -724,6 +787,7 @@ export class BoardClass {
         const clonedBoard = new BoardClass(undefined, undefined, this.width, this.height, this.gridType);
         clonedBoard.stateManager = this.stateManager.clone();
         clonedBoard.pieceDefinitions = this.pieceDefinitions;
+        clonedBoard.benchEnabled = this.benchEnabled;
         return clonedBoard;
     }
 

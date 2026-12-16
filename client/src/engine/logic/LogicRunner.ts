@@ -295,6 +295,18 @@ export class LogicRunner {
                 break;
             }
 
+            case 'send-to-bench': {
+                const target = vals.target === 'Attacker' ? context.attacker : piece;
+                const toSameSide = vals.side !== 'Opponent';
+                // A piece that already left the board has nothing to be sent away from
+                const onBoard = target ? board.findPieceOnBoard(target.id) : null;
+                // (A moving piece that is sent away has left its square, which spends its move.)
+                if (onBoard && board.canJoinBench(onBoard, toSameSide ? onBoard.color : (onBoard.color === 'white' ? 'black' : 'white'))) {
+                    this.runEffect(EffectFactory.bench(onBoard, toSameSide), board);
+                }
+                break;
+            }
+
             case 'transformation':
                 if (vals.target) {
                     this.runEffect(EffectFactory.transform(piece.id, vals.target, 'on-move', piece.color), board);
