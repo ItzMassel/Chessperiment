@@ -70,7 +70,7 @@ export default async function CreatorPage({ params }: PageProps) {
                             <span>•</span>
                             <span>{items.length} Creations</span>
                             <span>•</span>
-                            <span>{profile.followers?.length || 0} Followers</span>
+                            <span>{profile.followerCount || 0} Followers</span>
                         </div>
                     </div>
 

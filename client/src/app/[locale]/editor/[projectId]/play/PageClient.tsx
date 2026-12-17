@@ -15,16 +15,19 @@ export default function PageClient({ projectId }: PageClientProps) {
     const router = useRouter();
     const searchParams = useSearchParams();
     const roomId = searchParams.get('roomId');
-    const mode = searchParams.get('mode');
+    // Without ?mode=online and a room to join, this is a game against yourself. (A missing or
+    // unknown mode used to start an online game that never got an opponent: a blank page.)
+    const isOnline = searchParams.get('mode') === 'online' && !!roomId;
+    const mode: 'online' | 'local' = isOnline ? 'online' : 'local';
 
-    // In online mode, we might not be the owner of the project, 
+    // In online mode, we might not be the owner of the project,
     // so we suppress the redirect and let PlayBoard handle loading from socket if needed.
     const {
         project,
         loading,
         error
     } = useProject(projectId, {
-        suppressRedirect: mode === 'online' && !!roomId
+        suppressRedirect: isOnline
     });
 
     if (loading) {
@@ -36,7 +39,7 @@ export default function PageClient({ projectId }: PageClientProps) {
     }
 
     // Only show error if we're not in online mode (where the socket can provide the data)
-    if (error && !(mode === 'online' && roomId)) {
+    if (error && !isOnline) {
         return (
             <div className="flex items-center justify-center min-h-screen bg-stone-950 text-white">
                 <div className="text-center">
@@ -53,5 +56,5 @@ export default function PageClient({ projectId }: PageClientProps) {
         );
     }
 
-    return <PlayBoard project={project as any} projectId={projectId} roomId={roomId || undefined} mode={mode as 'online' | undefined} />;
+    return <PlayBoard project={project as any} projectId={projectId} roomId={isOnline ? roomId! : undefined} mode={mode} />;
 }

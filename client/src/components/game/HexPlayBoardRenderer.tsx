@@ -1,5 +1,5 @@
 "use client";
-import React, { useMemo } from 'react';
+import React, { useMemo, useRef, useState, useLayoutEffect } from 'react';
 import { useDroppable } from '@dnd-kit/core';
 import { AnimatePresence } from 'framer-motion';
 import { Piece } from '@/engine/piece';
@@ -8,6 +8,7 @@ import PieceRenderer from '@/components/game/PieceRenderer';
 import KillEffect from '@/components/game/KillEffect';
 import { HexGrid } from '@/lib/grid/HexGrid';
 import { useDraggable } from '@dnd-kit/core';
+import { samePieceView } from '@/components/game/playLogic';
 
 const HEX_CLIP_PATH = 'polygon(50% 0%, 100% 25%, 100% 75%, 50% 100%, 0% 75%, 0% 25%)';
 
@@ -41,7 +42,7 @@ const HexDraggablePiece = React.memo(({ piece, size, amIAtTurn }: { piece: Piece
             />
         </div>
     );
-}, (prev, next) => prev.piece.id === next.piece.id && prev.piece.position === next.piece.position && prev.amIAtTurn === next.amIAtTurn);
+}, (prev, next) => samePieceView(prev.piece, next.piece) && prev.amIAtTurn === next.amIAtTurn && prev.size === next.size);
 
 // Individual hex tile in play mode
 const HexSquare = React.memo(({ pos, piece, size, isWhite, onSelect, onContextMenu, isSelected, amIAtTurn, effects, onEffectComplete, isHighlighted, isCapture, onHover, onHoverLeave }: {
@@ -210,15 +211,47 @@ export default function HexPlayBoardRenderer({
         };
     }, [allCoords, hexGrid]);
 
+    // The board is laid out in pixels. It is scaled down to the room there is (a phone is narrower
+    // than the board), and the outer box takes the scaled size so that nothing overflows.
+    const outerRef = useRef<HTMLDivElement>(null);
+    const [scale, setScale] = useState(1);
+    useLayoutEffect(() => {
+        const outer = outerRef.current;
+        if (!outer) return;
+        const area = outer.closest('[data-board-area]') as HTMLElement | null;
+        const measure = () => {
+            // Room of the board area minus the frame around the board (border and padding)
+            const room = (area ? area.clientWidth : window.innerWidth * 0.85) - 24;
+            setScale(room > 0 ? Math.min(1, room / containerWidth) : 1);
+        };
+        measure();
+        if (typeof ResizeObserver === 'undefined') {
+            window.addEventListener('resize', measure);
+            return () => window.removeEventListener('resize', measure);
+        }
+        const observer = new ResizeObserver(measure);
+        observer.observe(area || document.documentElement);
+        return () => observer.disconnect();
+    }, [containerWidth]);
+
     return (
         <div
+            ref={outerRef}
             className="relative"
+            style={{
+                width: containerWidth * scale,
+                height: containerHeight * scale,
+            }}
+        >
+          <div
+            className="absolute left-0 top-0"
             style={{
                 width: containerWidth,
                 height: containerHeight,
-                maxWidth: '85vw',
+                transform: `scale(${scale})`,
+                transformOrigin: 'top left',
             }}
-        >
+          >
             {positions.map(({ key, x, y, q, r }) => {
                 // Only render active squares
                 if (!activeSquareKeys.has(key)) return null;
@@ -256,6 +289,7 @@ export default function HexPlayBoardRenderer({
                     </div>
                 );
             })}
+          </div>
         </div>
     );
 }

@@ -82,6 +82,7 @@ export default function GamePage() {
                 onVsComputer={handleVsComputer}
                 onLocalGame={handleLocalGame}
                 isSearching={isSearching}
+                isConnected={isConnected}
             />
         </div>
     );

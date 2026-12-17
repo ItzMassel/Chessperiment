@@ -11,6 +11,7 @@ import PieceRenderer from '@/components/game/PieceRenderer';
 import { SquareGrid } from '@/lib/grid/SquareGrid';
 import { HexGrid } from '@/lib/grid/HexGrid';
 import { GridType, Coordinate } from '@/lib/grid/GridType';
+import { resizeSquareBoard, trimToActiveSquares } from '@/lib/boardResize';
 
 const gridMap: Record<string, GridType> = {
     square: new SquareGrid(),
@@ -33,7 +34,7 @@ interface BoardEditorProps {
     editMode: EditMode;
     selectedPiece: { type: string, color: string, movement?: 'run' | 'jump' };
     boardStyle: string;
-    generateBoardData: (rows: number, cols: number, activeSquares: Set<string>, placedPieces: Record<string, { type: string; color: string; movement?: 'run' | 'jump' }>, gridType: 'square' | 'hex') => void;
+    generateBoardData: (rows: number, cols: number, activeSquares: Set<string>, placedPieces: Record<string, { type: string; color: string; movement?: 'run' | 'jump' }>, gridType: 'square' | 'hex', squareLogic?: Record<string, any>) => void;
     customCollection: Record<string, any>;
     initialData?: {
         rows: number;
@@ -41,6 +42,7 @@ interface BoardEditorProps {
         gridType?: 'square' | 'hex';
         activeSquares: string[];
         placedPieces: Record<string, { type: string; color: string; movement?: 'run' | 'jump' }>;
+        squareLogic?: Record<string, any>;
     };
     onDeselect?: () => void;
 }
@@ -55,8 +57,7 @@ const EditorSquare = React.memo(({
     editMode,
     selectedPiece,
     boardStyle,
-    onMouseDown,
-    onMouseEnter,
+    onPointerDown,
     onContextMenu,
     onDrop,
     customCollection,
@@ -70,8 +71,7 @@ const EditorSquare = React.memo(({
     editMode: string,
     selectedPiece: { type: string, color: string },
     boardStyle: string,
-    onMouseDown: (coord: Coordinate, e: React.MouseEvent | React.TouchEvent) => void,
-    onMouseEnter: (coord: Coordinate) => void,
+    onPointerDown: (coord: Coordinate, e: React.PointerEvent) => void,
     onContextMenu: (coord: Coordinate, e: React.MouseEvent) => void,
     onDrop: (coord: Coordinate, e: React.DragEvent) => void,
     customCollection?: Record<string, any>,
@@ -98,17 +98,16 @@ const EditorSquare = React.memo(({
                 height: squareSize,
                 clipPath: clipPath
             }}
+            data-square-key={grid.coordToString(coord)}
             className={`
-                relative flex items-center justify-center group transition-colors duration-150
+                pointer-events-auto relative flex items-center justify-center group transition-colors duration-150
                 ${isActive
                     ? (isBlackSquare ? 'bg-[#779954]' : 'bg-[#e9edcc]')
                     : 'bg-gray-300/10 border border-gray-400/20 border-dashed hover:border-accent hover:bg-accent/10 cursor-pointer'}
                 ${editMode === 'pieces' && isActive ? 'cursor-cell' : ''}
             `}
             onContextMenu={(e) => onContextMenu(coord, e)}
-            onMouseDown={(e) => onMouseDown(coord, e)}
-            onTouchStart={(e) => onMouseDown(coord, e)}
-            onMouseEnter={() => onMouseEnter(coord)}
+            onPointerDown={(e) => onPointerDown(coord, e)}
             onDragOver={(e) => {
                 e.preventDefault();
                 e.dataTransfer.dropEffect = 'move';
@@ -183,9 +182,15 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
         return new Set();
     });
 
+    // Per-square logic is keyed by square id like the pieces, so it has to move and be
+    // trimmed together with them when the board is resized.
+    const initialSquareLogicRef = useRef<Record<string, any>>(initialData?.squareLogic || {});
+    const [squareLogic, setSquareLogic] = useState<Record<string, any>>(initialSquareLogicRef.current);
+
     // --- History for Undo/Redo ---
     const [history, setHistory] = useState<{
         placedPieces: Record<string, { type: string; color: string, size: number, movement?: 'run' | 'jump' }>;
+        squareLogic: Record<string, any>;
         activeSquares: Set<string>;
         rows: number;
         cols: number;
@@ -199,10 +204,12 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
         aSquares: Set<string>,
         r: number,
         c: number,
-        gt: 'square' | 'hex'
+        gt: 'square' | 'hex',
+        sLogic: Record<string, any> = squareLogicRef.current
     ) => {
         const newState = {
             placedPieces: JSON.parse(JSON.stringify(pPieces)),
+            squareLogic: sLogic,
             activeSquares: new Set(aSquares),
             rows: r,
             cols: c,
@@ -225,6 +232,7 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
         if (historyIndex <= 0) return;
         const prevState = history[historyIndex - 1];
         setPlacedPieces(prevState.placedPieces);
+        setSquareLogic(prevState.squareLogic);
         setActiveSquares(new Set(prevState.activeSquares));
         setRows(prevState.rows);
         setCols(prevState.cols);
@@ -236,6 +244,7 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
         if (historyIndex >= history.length - 1) return;
         const nextState = history[historyIndex + 1];
         setPlacedPieces(nextState.placedPieces);
+        setSquareLogic(nextState.squareLogic);
         setActiveSquares(new Set(nextState.activeSquares));
         setRows(nextState.rows);
         setCols(nextState.cols);
@@ -273,6 +282,7 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
     const activeSquaresRef = useRef(activeSquares);
     const squareSizeRef = useRef(70);
     const placedPiecesRef = useRef(placedPieces);
+    const squareLogicRef = useRef(squareLogic);
 
     useEffect(() => { rowsRef.current = rows; }, [rows]);
     useEffect(() => { colsRef.current = cols; }, [cols]);
@@ -280,6 +290,28 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
     useEffect(() => { activeSquaresRef.current = activeSquares; }, [activeSquares]);
     // squareSizeRef updated via currentSquareSize effect below
     useEffect(() => { placedPiecesRef.current = placedPieces; }, [placedPieces]);
+    useEffect(() => { squareLogicRef.current = squareLogic; }, [squareLogic]);
+
+    // Applies a new board shape (squares, pieces, square logic and size) in one step and keeps
+    // the refs in step right away, so several resize events in a row build on each other.
+    const commitBoard = (next: {
+        activeSquares: Set<string>;
+        placedPieces: Record<string, any>;
+        squareLogic: Record<string, any>;
+        rows: number;
+        cols: number;
+    }) => {
+        activeSquaresRef.current = next.activeSquares;
+        placedPiecesRef.current = next.placedPieces;
+        squareLogicRef.current = next.squareLogic;
+        rowsRef.current = next.rows;
+        colsRef.current = next.cols;
+        setActiveSquares(next.activeSquares);
+        setPlacedPieces(next.placedPieces);
+        setSquareLogic(next.squareLogic);
+        setRows(next.rows);
+        setCols(next.cols);
+    };
 
     // Direct grid size editing state
     const [colsInput, setColsInput] = useState(String(cols));
@@ -292,28 +324,12 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
     const applySquareResize = (newCols: number, newRows: number) => {
         newCols = Math.max(1, Math.min(20, newCols));
         newRows = Math.max(1, Math.min(20, newRows));
-        const newActive = new Set<string>();
-        activeSquaresRef.current.forEach(key => {
-            const coord = grid.stringToCoord(key);
-            if ((coord.x ?? 0) < newCols && (coord.y ?? 0) < newRows) newActive.add(key);
-        });
-        for (let x = 0; x < newCols; x++) {
-            for (let y = 0; y < newRows; y++) {
-                if (x >= colsRef.current || y >= rowsRef.current) {
-                    newActive.add(grid.coordToString({ x, y }));
-                }
-            }
-        }
-        const newPieces: Record<string, any> = {};
-        Object.entries(placedPiecesRef.current).forEach(([key, val]) => {
-            const coord = grid.stringToCoord(key);
-            if ((coord.x ?? 0) < newCols && (coord.y ?? 0) < newRows) newPieces[key] = val;
-        });
-        setActiveSquares(newActive);
-        setPlacedPieces(newPieces);
-        setCols(newCols);
-        setRows(newRows);
-        saveToHistory(newPieces, newActive, newRows, newCols, gridType);
+        const next = resizeSquareBoard(
+            { activeSquares: activeSquaresRef.current, placedPieces: placedPiecesRef.current, squareLogic: squareLogicRef.current },
+            colsRef.current, rowsRef.current, newCols, newRows
+        );
+        commitBoard({ ...next, rows: newRows, cols: newCols });
+        saveToHistory(next.placedPieces, next.activeSquares, newRows, newCols, gridType, next.squareLogic);
     };
 
     useEffect(() => {
@@ -337,11 +353,12 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
             localStorage.setItem('placedPieces', JSON.stringify(placedPieces));
             localStorage.setItem('activeSquares', JSON.stringify(Array.from(activeSquares)));
 
-            generateBoardData(rows, cols, activeSquares, placedPieces, gridType);
+            // Only hand the square logic over when it changed, so plain edits keep using the light board save.
+            generateBoardData(rows, cols, activeSquares, placedPieces, gridType, squareLogic !== initialSquareLogicRef.current ? squareLogic : undefined);
         }, 500); // 500ms debounce
 
         return () => clearTimeout(timer);
-    }, [rows, cols, gridType, placedPieces, activeSquares, generateBoardData]);
+    }, [rows, cols, gridType, placedPieces, activeSquares, squareLogic, generateBoardData]);
 
     const [windowSize, setWindowSize] = useState({ w: 1000, h: 800 });
     useEffect(() => {
@@ -371,6 +388,9 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
     // Keybinds for Zoom & Undo/Redo
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
+            // Typing in a field (grid size, etc.) must not zoom or undo the board
+            const target = e.target as HTMLElement | null;
+            if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
             if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
                 e.preventDefault();
                 undo();
@@ -394,33 +414,24 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
     const startPosRef = useRef<{ x: number, y: number } | null>(null);
     const startDimRef = useRef<{ rows: number, cols: number } | null>(null);
 
-    // Unified pointer handling for both mouse and touch
-    const getPointerPosition = (e: MouseEvent | TouchEvent) => {
-        if ('touches' in e && e.touches.length > 0) {
-            return { x: e.touches[0].clientX, y: e.touches[0].clientY };
-        }
-        return { x: (e as MouseEvent).clientX, y: (e as MouseEvent).clientY };
-    };
-
-    const handlePointerDown = (type: 'top' | 'bottom' | 'left' | 'right', e: React.MouseEvent | React.TouchEvent) => {
+    // Unified pointer handling (mouse, touch and pen) for the resize handles
+    const handlePointerDown = (type: 'top' | 'bottom' | 'left' | 'right', e: React.PointerEvent) => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
         e.preventDefault();
         resizingRef.current = type;
-        const pos = getPointerPosition(e.nativeEvent as any);
-        startPosRef.current = pos;
+        startPosRef.current = { x: e.clientX, y: e.clientY };
         startDimRef.current = { rows, cols };
 
-        document.addEventListener('mousemove', handlePointerMove);
-        document.addEventListener('mouseup', handlePointerUp);
-        document.addEventListener('touchmove', handlePointerMove);
-        document.addEventListener('touchend', handlePointerUp);
+        document.addEventListener('pointermove', handlePointerMove);
+        document.addEventListener('pointerup', handlePointerUp);
+        document.addEventListener('pointercancel', handlePointerUp);
     };
 
-    const handlePointerMove = (e: MouseEvent | TouchEvent) => {
+    const handlePointerMove = (e: PointerEvent) => {
         if (!resizingRef.current || !startPosRef.current || !startDimRef.current) return;
 
-        const pos = getPointerPosition(e);
-        const dx = pos.x - startPosRef.current.x;
-        const dy = pos.y - startPosRef.current.y;
+        const dx = e.clientX - startPosRef.current.x;
+        const dy = e.clientY - startPosRef.current.y;
 
         // Hex resize: side handles change width (cols), top/bottom change height (rows)
         if (gridTypeRef.current === 'hex') {
@@ -443,130 +454,33 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
                 const newTiles = hexGrid.generateInitialGrid(newRows, newCols);
                 const newActive = new Set(newTiles.map(t => hexGrid.coordToString(t)));
 
-                // Preserve pieces that still fit in the new grid
-                setPlacedPieces(prev => {
-                    const next: any = {};
-                    Object.entries(prev).forEach(([key, val]) => {
-                        if (newActive.has(key)) next[key] = val;
-                    });
-                    return next;
-                });
-
-                setActiveSquares(newActive);
-                if (isHorizontal) {
-                    setCols(newCols);
-                } else {
-                    setRows(newRows);
-                }
+                // Preserve pieces and square logic that still fit in the new grid
+                const trimmed = trimToActiveSquares(placedPiecesRef.current, squareLogicRef.current, newActive);
+                commitBoard({ activeSquares: newActive, ...trimmed, rows: newRows, cols: newCols });
             }
             return;
         }
 
-        // Square grid resize logic
-        if (resizingRef.current === 'right') {
-            const addedCols = Math.floor(dx / squareSizeRef.current);
-            const newCols = Math.max(1, Math.min(20, startDimRef.current.cols + addedCols));
-            if (newCols !== colsRef.current) {
-                if (newCols > colsRef.current) {
-                    setActiveSquares(prev => {
-                        const next = new Set(prev);
-                        for (let x = colsRef.current; x < newCols; x++) {
-                            for (let y = 0; y < rowsRef.current; y++) next.add(grid.coordToString({ x, y }));
-                        }
-                        return next;
-                    });
-                }
-                setCols(newCols);
-            }
-        } else if (resizingRef.current === 'bottom') {
-            const addedRows = Math.floor(dy / squareSizeRef.current);
-            const newRows = Math.max(1, Math.min(20, startDimRef.current.rows + addedRows));
-            if (newRows !== rowsRef.current) {
-                if (newRows > rowsRef.current) {
-                    setActiveSquares(prev => {
-                        const next = new Set(prev);
-                        for (let y = rowsRef.current; y < newRows; y++) {
-                            for (let x = 0; x < colsRef.current; x++) next.add(grid.coordToString({ x, y }));
-                        }
-                        return next;
-                    });
-                }
-                setRows(newRows);
-            }
-        } else if (resizingRef.current === 'left') {
-            // Updated: 2x multiplier for centered layout
-            const addedCols = Math.floor(-dx * 2 / squareSizeRef.current);
-            const newCols = Math.max(1, Math.min(20, startDimRef.current.cols + addedCols));
+        // Square grid resize logic. Pieces, square logic and squares are moved/trimmed together.
+        // Left/top use a 2x multiplier for the centered layout and shift everything by the size change.
+        const edge = resizingRef.current;
+        let newCols = colsRef.current;
+        let newRows = rowsRef.current;
+        if (edge === 'right') newCols = startDimRef.current.cols + Math.floor(dx / squareSizeRef.current);
+        else if (edge === 'left') newCols = startDimRef.current.cols + Math.floor(-dx * 2 / squareSizeRef.current);
+        else if (edge === 'bottom') newRows = startDimRef.current.rows + Math.floor(dy / squareSizeRef.current);
+        else if (edge === 'top') newRows = startDimRef.current.rows + Math.floor(-dy * 2 / squareSizeRef.current);
+        newCols = Math.max(1, Math.min(20, newCols));
+        newRows = Math.max(1, Math.min(20, newRows));
+        if (newCols === colsRef.current && newRows === rowsRef.current) return;
 
-            if (newCols !== colsRef.current) {
-                const diff = newCols - colsRef.current;
-                if (diff === 0) return;
-
-                // Shift pieces
-                setPlacedPieces(prev => {
-                    const next: any = {};
-                    Object.entries(prev).forEach(([key, val]) => {
-                        const coord = grid.stringToCoord(key);
-                        const newX = (coord.x || 0) + diff;
-                        if (newX >= 0 && newX < newCols) next[grid.coordToString({ x: newX, y: coord.y || 0 })] = val;
-                    });
-                    return next;
-                });
-
-                // Shift active squares
-                setActiveSquares(prev => {
-                    const next = new Set<string>();
-                    prev.forEach(key => {
-                        const coord = grid.stringToCoord(key);
-                        const newX = (coord.x || 0) + diff;
-                        if (newX >= 0 && newX < newCols) next.add(grid.coordToString({ x: newX, y: coord.y || 0 }));
-                    });
-                    // Fill new column if expanding
-                    if (diff > 0) {
-                        for (let x = 0; x < diff; x++) {
-                            for (let y = 0; y < rowsRef.current; y++) next.add(grid.coordToString({ x, y }));
-                        }
-                    }
-                    return next;
-                });
-                setCols(newCols);
-            }
-        } else if (resizingRef.current === 'top') {
-            // Updated: 2x multiplier for centered layout
-            const addedRows = Math.floor(-dy * 2 / squareSizeRef.current);
-            const newRows = Math.max(1, Math.min(20, startDimRef.current.rows + addedRows));
-
-            if (newRows !== rowsRef.current) {
-                const diff = newRows - rowsRef.current;
-                if (diff === 0) return;
-
-                setPlacedPieces(prev => {
-                    const next: any = {};
-                    Object.entries(prev).forEach(([key, val]) => {
-                        const coord = grid.stringToCoord(key);
-                        const newY = (coord.y || 0) + diff;
-                        if (newY >= 0 && newY < newRows) next[grid.coordToString({ x: coord.x || 0, y: newY })] = val;
-                    });
-                    return next;
-                });
-
-                setActiveSquares(prev => {
-                    const next = new Set<string>();
-                    prev.forEach(key => {
-                        const coord = grid.stringToCoord(key);
-                        const newY = (coord.y || 0) + diff;
-                        if (newY >= 0 && newY < newRows) next.add(grid.coordToString({ x: coord.x || 0, y: newY }));
-                    });
-                    if (diff > 0) {
-                        for (let y = 0; y < diff; y++) {
-                            for (let x = 0; x < colsRef.current; x++) next.add(grid.coordToString({ x, y }));
-                        }
-                    }
-                    return next;
-                });
-                setRows(newRows);
-            }
-        }
+        const shiftX = edge === 'left' ? newCols - colsRef.current : 0;
+        const shiftY = edge === 'top' ? newRows - rowsRef.current : 0;
+        const next = resizeSquareBoard(
+            { activeSquares: activeSquaresRef.current, placedPieces: placedPiecesRef.current, squareLogic: squareLogicRef.current },
+            colsRef.current, rowsRef.current, newCols, newRows, shiftX, shiftY
+        );
+        commitBoard({ ...next, rows: newRows, cols: newCols });
     };
 
     const handlePointerUp = () => {
@@ -576,10 +490,9 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
         resizingRef.current = null;
         startPosRef.current = null;
         startDimRef.current = null;
-        document.removeEventListener('mousemove', handlePointerMove);
-        document.removeEventListener('mouseup', handlePointerUp);
-        document.removeEventListener('touchmove', handlePointerMove);
-        document.removeEventListener('touchend', handlePointerUp);
+        document.removeEventListener('pointermove', handlePointerMove);
+        document.removeEventListener('pointerup', handlePointerUp);
+        document.removeEventListener('pointercancel', handlePointerUp);
     };
 
     const getSymmetricSquares = useCallback((coord: Coordinate) => {
@@ -595,6 +508,7 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
         if (editMode === 'shape') {
             if (isInitial) {
                 const newValue = !activeSquaresRef.current.has(key);
+                paintValueRef.current = newValue;
                 setPaintValue(newValue);
                 setActiveSquares(prev => {
                     const next = new Set(prev);
@@ -660,24 +574,79 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
         }
     }, [editMode, selectedPiece.type, selectedPiece.color, symmetry, grid, getSymmetricSquares]);
 
-    const handleMouseDown = useCallback((coord: Coordinate, e: React.MouseEvent | React.TouchEvent) => {
-        // Allow left click (button 0) or undefined button (touch)
-        if ('button' in e && e.button !== 0) return;
+    // Square the pointer last acted on while dragging, so a square is only painted once per visit
+    const lastPaintedKeyRef = useRef<string | null>(null);
+    // When the right button went down on a square (Windows fires "contextmenu" only after mouseup)
+    const rightDownAtRef = useRef(0);
 
-        // Prevent scrolling on touch
-        if (e.cancelable && e.type === 'touchstart') e.preventDefault();
+    const eraseAt = useCallback((coord: Coordinate, startPainting: boolean) => {
+        const key = grid.coordToString(coord);
+        const symSquares = getSymmetricSquares(coord);
 
+        if (editMode === 'pieces') {
+            if (startPainting) {
+                isRightClickPaintingRef.current = true;
+                setIsRightClickPainting(true);
+            }
+            setPlacedPieces(prev => {
+                const next = { ...prev };
+                delete next[key];
+                symSquares.forEach(s => delete next[grid.coordToString(s)]);
+                return next;
+            });
+        } else if (editMode === 'shape' && activeSquaresRef.current.has(key)) {
+            if (startPainting) {
+                isRightClickPaintingRef.current = true;
+                setIsRightClickPainting(true);
+            }
+            setActiveSquares(prev => {
+                const next = new Set(prev);
+                next.delete(key);
+                symSquares.forEach(s => next.delete(grid.coordToString(s)));
+                return next;
+            });
+            setPlacedPieces(prev => {
+                const next = { ...prev };
+                delete next[key];
+                symSquares.forEach(s => delete next[grid.coordToString(s)]);
+                return next;
+            });
+        }
+    }, [editMode, grid, getSymmetricSquares]);
+
+    // One handler for mouse, touch and pen: a tap fires exactly one pointerdown, so a square is
+    // toggled once (touch + emulated mouse events used to toggle it off and on again).
+    const handleSquarePointerDown = useCallback((coord: Coordinate, e: React.PointerEvent) => {
+        if (e.pointerType === 'mouse' && e.button === 2) {
+            // Erase right away on press. Waiting for "contextmenu" is too late on Windows, where it
+            // fires after the button was released and left erase mode switched on.
+            rightDownAtRef.current = Date.now();
+            lastPaintedKeyRef.current = grid.coordToString(coord);
+            eraseAt(coord, true);
+            return;
+        }
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+        lastPaintedKeyRef.current = grid.coordToString(coord);
+        isPaintingRef.current = true;
         setIsPainting(true);
         handleSquareAction(coord, true);
-    }, [handleSquareAction]);
+    }, [handleSquareAction, eraseAt, grid]);
 
-    const handleMouseEnter = useCallback((coord: Coordinate) => {
-        // Mouse enter painting
+    // Finger/pen/mouse drag across squares. Touch pointers stay tied to the square they started
+    // on, so the square under the pointer is looked up from its position instead of enter events.
+    const handleBoardPointerMove = useCallback((e: React.PointerEvent) => {
+        if (!isPaintingRef.current && !isRightClickPaintingRef.current) return;
+        const el = document.elementFromPoint(e.clientX, e.clientY);
+        const key = el?.closest('[data-square-key]')?.getAttribute('data-square-key');
+        if (!key || key === lastPaintedKeyRef.current) return;
+        lastPaintedKeyRef.current = key;
+        const coord = grid.stringToCoord(key);
+
         if (isPaintingRef.current) {
             handleSquareAction(coord, false);
         }
         if (isRightClickPaintingRef.current && editMode === 'pieces') {
-            const key = grid.coordToString(coord);
             setPlacedPieces(prev => {
                 const next = { ...prev };
                 delete next[key];
@@ -685,26 +654,6 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
             });
         }
     }, [handleSquareAction, editMode, grid]);
-
-    // Touch Move Handling for "Painting" while dragging finger
-    useEffect(() => {
-        const handleTouchMove = (e: TouchEvent) => {
-            if (!isPaintingRef.current) return;
-            e.preventDefault(); // Prevent scrolling
-
-            // Calculate which square we are over
-            const touch = e.touches[0];
-            const element = document.elementFromPoint(touch.clientX, touch.clientY);
-
-            // We need to find the coordinate from the element. 
-            // Since we can't easily get props from DOM, we rely on the grid calculation
-            // This requires mapping screen space to grid space, which is complex with zoom/pan.
-            // Alternatively, if the element is an EditorSquare (or child), maybe we can get data-coord?
-        };
-        // Implementing proper touch-drag painting requires screen-to-coord mapping, 
-        // which exists in the resize logic but might be heavy here. 
-        // For now, simple tapping works with proper touchstart integration.
-    }, []);
 
     const handleDrop = useCallback((coord: Coordinate, e: React.DragEvent) => {
         e.preventDefault();
@@ -720,18 +669,17 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
                         movement: data.movement
                     };
 
-                    setPlacedPieces(prev => {
-                        const next = { ...prev, [key]: pieceToPlace };
-                        const symSquares = getSymmetricSquares(coord);
-
-                        symSquares.forEach((s: Coordinate) => {
-                            const symKey = grid.coordToString(s);
-                            if (activeSquaresRef.current.has(symKey)) {
-                                next[symKey] = { ...pieceToPlace };
-                            }
-                        });
-                        return next;
+                    const next: Record<string, any> = { ...placedPiecesRef.current, [key]: pieceToPlace };
+                    getSymmetricSquares(coord).forEach((s: Coordinate) => {
+                        const symKey = grid.coordToString(s);
+                        if (activeSquaresRef.current.has(symKey)) {
+                            next[symKey] = { ...pieceToPlace };
+                        }
                     });
+                    placedPiecesRef.current = next as any;
+                    setPlacedPieces(next as any);
+                    // A drop is one finished edit, so it gets its own undo step
+                    saveToHistory(next as any, activeSquaresRef.current, rowsRef.current, colsRef.current, gridTypeRef.current);
                 }
             }
         } catch (err) {
@@ -739,56 +687,38 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
         }
     }, [grid, symmetry, getSymmetricSquares]);
 
+    const saveToHistoryRef = useRef(saveToHistory);
+    saveToHistoryRef.current = saveToHistory;
+
     useEffect(() => {
-        const handleGlobalMouseUp = () => {
-            if (isPainting || isRightClickPainting) {
-                saveToHistory(placedPiecesRef.current, activeSquaresRef.current, rowsRef.current, colsRef.current, gridType);
+        const handleGlobalPointerUp = () => {
+            if (isPaintingRef.current || isRightClickPaintingRef.current) {
+                saveToHistoryRef.current(placedPiecesRef.current, activeSquaresRef.current, rowsRef.current, colsRef.current, gridTypeRef.current);
             }
+            isPaintingRef.current = false;
+            isRightClickPaintingRef.current = false;
+            paintValueRef.current = null;
+            lastPaintedKeyRef.current = null;
             setIsPainting(false);
             setIsRightClickPainting(false);
             setPaintValue(null);
         };
-        window.addEventListener('mouseup', handleGlobalMouseUp);
-        window.addEventListener('touchend', handleGlobalMouseUp);
+        window.addEventListener('pointerup', handleGlobalPointerUp);
+        window.addEventListener('pointercancel', handleGlobalPointerUp);
         return () => {
-            window.removeEventListener('mouseup', handleGlobalMouseUp);
-            window.removeEventListener('touchend', handleGlobalMouseUp);
+            window.removeEventListener('pointerup', handleGlobalPointerUp);
+            window.removeEventListener('pointercancel', handleGlobalPointerUp);
         };
-    }, [isPainting, isRightClickPainting]);
+    }, []);
 
-    const handleSquareClick = (coord: Coordinate, e: React.MouseEvent) => {
-        // We now handle this via mousedown/mouseenter for drag support
-    };
-
-    const removePiece = useCallback((coord: Coordinate, e: React.MouseEvent) => {
+    // Right button is handled on pointerdown. "contextmenu" still arrives for a touch long-press
+    // (or the menu key), which erases that one square without starting a drag-erase mode.
+    const handleContextMenu = useCallback((coord: Coordinate, e: React.MouseEvent) => {
         e.preventDefault();
-        const key = grid.coordToString(coord);
-        const symSquares = getSymmetricSquares(coord);
-
-        // Start right-click painting mode for pieces
-        if (editMode === 'pieces') {
-            setIsRightClickPainting(true);
-            setPlacedPieces(prev => {
-                const next = { ...prev };
-                delete next[key];
-                symSquares.forEach(s => delete next[grid.coordToString(s)]);
-                return next;
-            });
-        } else if (editMode === 'shape' && activeSquaresRef.current.has(key)) {
-            setActiveSquares(prev => {
-                const next = new Set(prev);
-                next.delete(key);
-                symSquares.forEach(s => next.delete(grid.coordToString(s)));
-                return next;
-            });
-            setPlacedPieces(prev => {
-                const next = { ...prev };
-                delete next[key];
-                symSquares.forEach(s => delete next[grid.coordToString(s)]);
-                return next;
-            });
-        }
-    }, [editMode, symmetry, grid, getSymmetricSquares]);
+        if (Date.now() - rightDownAtRef.current < 1000) return;
+        eraseAt(coord, false);
+        saveToHistoryRef.current(placedPiecesRef.current, activeSquaresRef.current, rowsRef.current, colsRef.current, gridTypeRef.current);
+    }, [eraseAt]);
 
     const clearBoard = () => {
         setPlacedPieces({});
@@ -867,7 +797,11 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
                                         const newActive = new Set(initialTiles.map(t => newGrid.coordToString(t)));
                                         setActiveSquares(newActive);
                                         setPlacedPieces({});
-                                        saveToHistory({}, newActive, rows, cols, g.id as any);
+                                        placedPiecesRef.current = {};
+                                        // Square ids of the old grid mean nothing on the new one
+                                        setSquareLogic({});
+                                        squareLogicRef.current = {};
+                                        saveToHistory({}, newActive, rows, cols, g.id as any, {});
                                     }
                                 }}
                                 className={`px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase transition-all ${gridType === g.id ? 'bg-white dark:bg-stone-800 text-accent shadow-sm' : 'text-stone-500 dark:text-white/40 hover:text-stone-900 dark:hover:text-white'}`}
@@ -926,17 +860,9 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
                                             const hexGrid = gridMap['hex'];
                                             const newTiles = hexGrid.generateInitialGrid(newDim, newDim);
                                             const newActive = new Set(newTiles.map(t => hexGrid.coordToString(t)));
-                                            setPlacedPieces(prev => {
-                                                const next: Record<string, any> = {};
-                                                Object.entries(prev).forEach(([key, val]) => {
-                                                    if (newActive.has(key)) next[key] = val;
-                                                });
-                                                return next;
-                                            });
-                                            setActiveSquares(newActive);
-                                            setCols(newDim);
-                                            setRows(newDim);
-                                            saveToHistory({}, newActive, newDim, newDim, 'hex');
+                                            const trimmed = trimToActiveSquares(placedPiecesRef.current, squareLogicRef.current, newActive);
+                                            commitBoard({ activeSquares: newActive, ...trimmed, rows: newDim, cols: newDim });
+                                            saveToHistory(trimmed.placedPieces, newActive, newDim, newDim, 'hex', trimmed.squareLogic);
                                         }
                                     }}
                                     onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }}
@@ -1024,9 +950,11 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
                     height: gridType === 'square' ? rows * SQUARE_SIZE : (Math.max(rows, cols) * 1.5 * SQUARE_SIZE),
                     display: 'flex',
                     alignItems: 'center',
-                    justifyContent: 'center'
+                    justifyContent: 'center',
+                    touchAction: 'none'
                 }}
                 onContextMenu={(e) => e.preventDefault()}
+                onPointerMove={handleBoardPointerMove}
             >
                 {/* deselect area */}
                 <div
@@ -1049,7 +977,7 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
                         return (
                             <div
                                 key={key}
-                                className="absolute transform -translate-x-1/2 -translate-y-1/2"
+                                className="absolute transform -translate-x-1/2 -translate-y-1/2 pointer-events-none"
                                 style={{
                                     left: pos.x + (gridType === 'hex' ? (Math.max(rows, cols) * 0.75 * SQUARE_SIZE) : 0),
                                     top: pos.y + (gridType === 'hex' ? (Math.max(rows, cols) * 0.75 * SQUARE_SIZE) : 0),
@@ -1065,9 +993,8 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
                                     editMode={editMode}
                                     selectedPiece={selectedPiece}
                                     boardStyle={boardStyle}
-                                    onMouseDown={handleMouseDown}
-                                    onMouseEnter={handleMouseEnter}
-                                    onContextMenu={removePiece}
+                                    onPointerDown={handleSquarePointerDown}
+                                    onContextMenu={handleContextMenu}
                                     onDrop={handleDrop}
                                     customCollection={customCollection}
                                 />
@@ -1081,8 +1008,7 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
                 <div
                     data-tutorial-target="board-resize-handle"
                     className="absolute top-0 -right-10 w-10 h-full cursor-e-resize flex items-center justify-center group z-50"
-                    onMouseDown={(e) => handlePointerDown('right', e)}
-                    onTouchStart={(e) => handlePointerDown('right', e)}
+                    onPointerDown={(e) => handlePointerDown('right', e)}
                     style={{ touchAction: 'none' }}
                 >
                     <div className="w-8 h-16 bg-white dark:bg-gray-800 rounded-full shadow-lg border border-gray-200 dark:border-gray-700 flex items-center justify-center text-gray-400 group-hover:text-blue-500 group-hover:scale-110 transition-all">
@@ -1094,8 +1020,7 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
                 <div
                     data-tutorial-target="board-resize-handle"
                     className="absolute top-0 -left-10 w-10 h-full cursor-w-resize flex items-center justify-center group z-50"
-                    onMouseDown={(e) => handlePointerDown('left', e)}
-                    onTouchStart={(e) => handlePointerDown('left', e)}
+                    onPointerDown={(e) => handlePointerDown('left', e)}
                     style={{ touchAction: 'none' }}
                 >
                     <div className="w-8 h-16 bg-white dark:bg-gray-800 rounded-full shadow-lg border border-gray-200 dark:border-gray-700 flex items-center justify-center text-gray-400 group-hover:text-blue-500 group-hover:scale-110 transition-all">
@@ -1107,8 +1032,7 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
                 <div
                     data-tutorial-target="board-resize-handle"
                     className="absolute -bottom-10 left-0 w-full h-10 cursor-s-resize flex items-center justify-center group z-50"
-                    onMouseDown={(e) => handlePointerDown('bottom', e)}
-                    onTouchStart={(e) => handlePointerDown('bottom', e)}
+                    onPointerDown={(e) => handlePointerDown('bottom', e)}
                     style={{ touchAction: 'none' }}
                 >
                     <div className="h-8 w-16 bg-white dark:bg-gray-800 rounded-full shadow-lg border border-gray-200 dark:border-gray-700 flex items-center justify-center text-gray-400 group-hover:text-blue-500 group-hover:scale-110 transition-all">
@@ -1120,8 +1044,7 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
                 <div
                     data-tutorial-target="board-resize-handle"
                     className="absolute -top-10 left-0 w-full h-10 cursor-n-resize flex items-center justify-center group z-50"
-                    onMouseDown={(e) => handlePointerDown('top', e)}
-                    onTouchStart={(e) => handlePointerDown('top', e)}
+                    onPointerDown={(e) => handlePointerDown('top', e)}
                     style={{ touchAction: 'none' }}
                 >
                     <div className="h-8 w-16 bg-white dark:bg-gray-800 rounded-full shadow-lg border border-gray-200 dark:border-gray-700 flex items-center justify-center text-gray-400 group-hover:text-blue-500 group-hover:scale-110 transition-all">

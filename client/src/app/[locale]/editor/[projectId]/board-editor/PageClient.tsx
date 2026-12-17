@@ -15,6 +15,9 @@ import { useTutorialOptional } from '@/components/tutorial';
 
 import { EditMode } from '@/types/editor';
 import { getStandardChessPieces } from '@/lib/standard-chess';
+import { trimToActiveSquares, removePiecesOnSquares } from '@/lib/boardResize';
+import { HexGrid } from '@/lib/grid/HexGrid';
+import { SquareGrid } from '@/lib/grid/SquareGrid';
 
 interface PageClientProps {
     projectId: string;
@@ -70,14 +73,26 @@ export default function PageClient({ projectId }: PageClientProps) {
         return collection;
     }, [project?.customPieces]);
 
-    const handleGenerateBoardData = useCallback(async (rows: number, cols: number, activeSquares: Set<string>, placedPieces: Record<string, { type: string; color: string }>, gridType: 'square' | 'hex') => {
-        await saveBoard({
-            rows,
-            cols,
-            gridType,
-            activeSquares: Array.from(activeSquares),
-            placedPieces: placedPieces as any
-        });
+    const handleGenerateBoardData = useCallback(async (rows: number, cols: number, activeSquares: Set<string>, placedPieces: Record<string, { type: string; color: string }>, gridType: 'square' | 'hex', squareLogic?: Record<string, any>) => {
+        if (squareLogic) {
+            // Resizing moved/trimmed the per-square logic as well, so it has to be stored with the board
+            await saveProject({
+                rows,
+                cols,
+                gridType,
+                activeSquares: Array.from(activeSquares),
+                placedPieces: placedPieces as any,
+                squareLogic
+            });
+        } else {
+            await saveBoard({
+                rows,
+                cols,
+                gridType,
+                activeSquares: Array.from(activeSquares),
+                placedPieces: placedPieces as any
+            });
+        }
 
         if (!tutorial) return;
 
@@ -102,68 +117,81 @@ export default function PageClient({ projectId }: PageClientProps) {
         prevDimsRef.current = { rows, cols };
         prevWhiteCountRef.current = whiteCount;
         prevBlackCountRef.current = blackCount;
-    }, [saveBoard, tutorial]);
+    }, [saveBoard, saveProject, tutorial]);
 
     // ─── AI Tool Registration ───
+    // Every tool builds its change from the newest project (saveProject runs the updater when its
+    // turn in the save queue comes), so tool calls that arrive back to back do not overwrite each other.
     const boardToolHandlers = useMemo(() => ({
         resize_board: async (args: Record<string, any>) => {
             const rows = Math.max(1, Math.min(20, args.rows));
             const cols = Math.max(1, Math.min(20, args.cols));
-            // Generate all squares for the new dimensions
-            const squares: string[] = [];
-            for (let y = 0; y < rows; y++) {
-                for (let x = 0; x < cols; x++) {
-                    squares.push(`${x},${y}`);
-                }
-            }
-            await saveBoard({ rows, cols, activeSquares: squares });
+            await saveProject(cur => {
+                // Generate all squares for the new dimensions
+                const squares: string[] = cur.gridType === 'hex'
+                    ? new HexGrid().generateInitialGrid(rows, cols).map(c => new HexGrid().coordToString(c))
+                    : new SquareGrid().generateInitialGrid(rows, cols).map(c => new SquareGrid().coordToString(c));
+                // Pieces and square logic on squares that no longer exist go away with them
+                const trimmed = trimToActiveSquares(cur.placedPieces || {}, cur.squareLogic || {}, new Set(squares));
+                return { rows, cols, activeSquares: squares, placedPieces: trimmed.placedPieces, squareLogic: trimmed.squareLogic };
+            });
             setBoardKey(k => k + 1);
             return JSON.stringify({ success: true, rows, cols });
         },
         set_grid_type: async (args: Record<string, any>) => {
-            await saveBoard({ gridType: args.gridType });
+            await saveProject({ gridType: args.gridType });
             setBoardKey(k => k + 1);
             return JSON.stringify({ success: true, gridType: args.gridType });
         },
         enable_squares: async (args: Record<string, any>) => {
-            if (!project) return JSON.stringify({ error: 'No project' });
-            const current = new Set(project.activeSquares);
-            (args.squares as string[]).forEach(s => current.add(s));
-            await saveBoard({ activeSquares: Array.from(current) });
+            let count = 0;
+            await saveProject(cur => {
+                const current = new Set(cur.activeSquares);
+                (args.squares as string[]).forEach(s => current.add(s));
+                count = current.size;
+                return { activeSquares: Array.from(current) };
+            });
             setBoardKey(k => k + 1);
-            return JSON.stringify({ success: true, count: current.size });
+            return JSON.stringify({ success: true, count });
         },
         disable_squares: async (args: Record<string, any>) => {
-            if (!project) return JSON.stringify({ error: 'No project' });
-            const current = new Set(project.activeSquares);
-            (args.squares as string[]).forEach(s => current.delete(s));
-            await saveBoard({ activeSquares: Array.from(current) });
+            let count = 0;
+            await saveProject(cur => {
+                const current = new Set(cur.activeSquares);
+                (args.squares as string[]).forEach(s => current.delete(s));
+                count = current.size;
+                // A piece cannot stay on a square that is switched off
+                return { activeSquares: Array.from(current), placedPieces: removePiecesOnSquares(cur.placedPieces || {}, args.squares as string[]) };
+            });
             setBoardKey(k => k + 1);
-            return JSON.stringify({ success: true, count: current.size });
+            return JSON.stringify({ success: true, count });
         },
         set_all_active_squares: async (args: Record<string, any>) => {
-            await saveBoard({ activeSquares: args.squares });
+            await saveProject(cur => {
+                const trimmed = trimToActiveSquares(cur.placedPieces || {}, cur.squareLogic || {}, new Set<string>(args.squares));
+                // Pieces on squares that are not in the new list are removed; logic is kept like when disabling by hand
+                return { activeSquares: args.squares, placedPieces: trimmed.placedPieces };
+            });
             setBoardKey(k => k + 1);
             return JSON.stringify({ success: true, count: args.squares.length });
         },
         place_piece: async (args: Record<string, any>) => {
-            if (!project) return JSON.stringify({ error: 'No project' });
-            const pieces = { ...project.placedPieces };
-            pieces[args.square] = { type: args.pieceType, color: args.color, ...(args.movement ? { movement: args.movement } : {}) };
-            await saveBoard({ placedPieces: pieces });
+            await saveProject(cur => ({
+                placedPieces: {
+                    ...cur.placedPieces,
+                    [args.square]: { type: args.pieceType, color: args.color, ...(args.movement ? { movement: args.movement } : {}) }
+                }
+            }));
             setBoardKey(k => k + 1);
             return JSON.stringify({ success: true, square: args.square, piece: args.pieceType });
         },
         remove_piece: async (args: Record<string, any>) => {
-            if (!project) return JSON.stringify({ error: 'No project' });
-            const pieces = { ...project.placedPieces };
-            delete pieces[args.square];
-            await saveBoard({ placedPieces: pieces });
+            await saveProject(cur => ({ placedPieces: removePiecesOnSquares(cur.placedPieces || {}, [args.square]) }));
             setBoardKey(k => k + 1);
             return JSON.stringify({ success: true });
         },
         clear_all_pieces: async () => {
-            await saveBoard({ placedPieces: {} });
+            await saveProject({ placedPieces: {} });
             setBoardKey(k => k + 1);
             return JSON.stringify({ success: true });
         },
@@ -184,7 +212,14 @@ export default function PageClient({ projectId }: PageClientProps) {
 
             if (preset === 'standard-chess') pieces = getStandardChessPieces();
 
-            await saveBoard({ rows, cols, activeSquares: squares, placedPieces: pieces, gridType: 'square' });
+            await saveProject(cur => ({
+                rows,
+                cols,
+                activeSquares: squares,
+                placedPieces: pieces,
+                gridType: 'square',
+                squareLogic: trimToActiveSquares(pieces, cur.squareLogic || {}, new Set(squares)).squareLogic
+            }));
             setBoardKey(k => k + 1);
             return JSON.stringify({ success: true, preset, rows, cols });
         },
@@ -192,7 +227,7 @@ export default function PageClient({ projectId }: PageClientProps) {
             // Symmetry is UI-only state, not persisted
             return JSON.stringify({ success: true, mode: args.mode, note: 'Symmetry mode is a UI editing aid' });
         },
-    }), [project, saveBoard]);
+    }), [saveProject]);
 
     useAIToolRegistration(boardToolHandlers);
 
@@ -232,7 +267,8 @@ export default function PageClient({ projectId }: PageClientProps) {
                         cols: project.cols,
                         gridType: project.gridType || 'square',
                         activeSquares: project.activeSquares,
-                        placedPieces: project.placedPieces
+                        placedPieces: project.placedPieces,
+                        squareLogic: project.squareLogic
                     }}
                 />
             </main>

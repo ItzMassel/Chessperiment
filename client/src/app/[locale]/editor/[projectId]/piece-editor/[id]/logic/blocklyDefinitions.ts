@@ -94,7 +94,7 @@ export const PIECE_BLOCK_SCHEMA: Record<string, PieceBlockSchema> = {
         isTrigger: false, hasNext: true,
         sockets: [
             { id: 'duration', kind: 'value-number', label: 'for', defaultValue: 1 },
-            { id: 'unit', kind: 'select', options: ['seconds', 'half-moves', 'full-moves'] }
+            { id: 'unit', kind: 'select', options: ['full-moves', 'half-moves'] }
         ]
     },
     'transformation': {
@@ -179,7 +179,7 @@ function toggleSockets(block: Blockly.Block, schema: PieceBlockSchema, fieldId: 
 function initPieceBlock(block: Blockly.Block, type: string, schema: PieceBlockSchema) {
     // Built as a sequence of inputs in socket declaration order (switching to a fresh
     // input whenever a value socket needs its own connection), then laid out inline so
-    // the whole thing reads as one normal row — "cooldown for [1] seconds" — rather than
+    // the whole thing reads as one normal row — "cooldown for [1] full-moves" — rather than
     // the value socket dangling on a separate line below the rest of the block.
     let current = block.appendDummyInput();
     current.appendField(type);
