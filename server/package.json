@@ -9,7 +9,7 @@
     "test": "npm run build && node --test test/online.test.mjs",
     "prestart": "npm run build",
     "start": "node new_server.js",
-    "dev": "nodemon --watch new_server.js --watch stockfish-pool.js --watch engine-entry.js --watch ../client/src/engine --watch ../client/src/lib/grid --ext js,ts --exec \"npm run build && node new_server.js\""
+    "dev": "nodemon --watch new_server.js --watch stockfish-pool.js --watch engine-entry.js --watch engine-state.js --watch ../client/src/engine --watch ../client/src/lib/grid --ext js,ts --exec \"npm run build && node new_server.js\""
   },
   "engines": {
     "node": ">=14.8.0"
