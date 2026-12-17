@@ -6,7 +6,8 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { MessageSquare, History, Info, Send, User, Monitor, Copy, Check, Share2, Swords, Trophy, Ghost, UserPlus } from 'lucide-react';
 import { getPieceImage, PieceType } from "./Data";
-import { useRouter } from "next/navigation";
+import { useLocale } from "next-intl";
+import { computeCaptures } from "./gameLogic";
 
 interface GameSidebarProps {
     myColor: "white" | "black" | null;
@@ -17,7 +18,7 @@ interface GameSidebarProps {
     navigateHistory: (direction: "prev" | "next" | "start" | "end") => void;
     exitHistoryView: () => void;
     isViewingHistory: boolean;
-    chatMessages: string[];
+    chatMessages: { message: string; own: boolean }[];
     onSendMessage: (msg: string) => void;
     currentRoom: string;
     playerCount: number;
@@ -54,7 +55,7 @@ export default function GameSidebar({
     isCustomGame
 }: GameSidebarProps) {
     const t = useTranslations();
-    const router = useRouter();
+    const locale = useLocale();
     const [msgInput, setMsgInput] = useState("");
     const [copied, setCopied] = useState(false);
     const [activeTab, setActiveTab] = useState("moves");
@@ -65,7 +66,6 @@ export default function GameSidebar({
         if (isCustomGame) return null;
 
         const values: Record<string, number> = { 'Pawn': 1, 'Knight': 3, 'Bishop': 3, 'Rook': 5, 'Queen': 9, 'King': 0 };
-        const initialCounts: Record<string, number> = { 'Pawn': 8, 'Knight': 2, 'Bishop': 2, 'Rook': 2, 'Queen': 1, 'King': 1 };
 
         const currentWhite: Record<string, number> = { 'Pawn': 0, 'Knight': 0, 'Bishop': 0, 'Rook': 0, 'Queen': 0, 'King': 0 };
         const currentBlack: Record<string, number> = { 'Pawn': 0, 'Knight': 0, 'Bishop': 0, 'Rook': 0, 'Queen': 0, 'King': 0 };
@@ -85,21 +85,10 @@ export default function GameSidebar({
             }
         });
 
-        // Calculate captured pieces (Initial - Current)
-        // Captured BY White = Missing Black pieces
-        const capturedByWhite: string[] = [];
-        // Captured BY Black = Missing White pieces
-        const capturedByBlack: string[] = [];
-
-        Object.keys(initialCounts).forEach(type => {
-            if (type === 'King') return;
-
-            const whiteMissing = Math.max(0, initialCounts[type] - currentWhite[type]);
-            for (let i = 0; i < whiteMissing; i++) capturedByBlack.push(type); // Black captured these white pieces
-
-            const blackMissing = Math.max(0, initialCounts[type] - currentBlack[type]);
-            for (let i = 0; i < blackMissing; i++) capturedByWhite.push(type); // White captured these black pieces
-        });
+        // Captured pieces come from replaying the game, so a promotion is never counted as a capture.
+        // While a past position is shown, only the captures up to that position count.
+        const played = isViewingHistory ? moveHistory.slice(0, historyIndex + 1) : moveHistory;
+        const { byWhite: capturedByWhite, byBlack: capturedByBlack } = computeCaptures(played);
 
         // Sort captured pieces by value for display
         const sortByValue = (a: string, b: string) => (values[b] || 0) - (values[a] || 0);
@@ -113,7 +102,7 @@ export default function GameSidebar({
             capturedByBlack, // White pieces captured by Black
             diff: whiteScore - blackScore
         };
-    }, [boardPieces]);
+    }, [boardPieces, moveHistory, historyIndex, isViewingHistory, isCustomGame]);
 
     useEffect(() => {
         if (activeTab === "chat") setHasUnreadChat(false);
@@ -150,7 +139,7 @@ export default function GameSidebar({
         const shareData = {
             title: t('Multiplayer.joinMyGameTitle'),
             text: t('Multiplayer.joinMyGameText', { room: currentRoom }),
-            url: `${window.location.origin}/game?room=${currentRoom}`
+            url: `${window.location.origin}/${locale}/game/${currentRoom}`
         };
         if (navigator.share) {
             try { await navigator.share(shareData); } catch (err) { console.log('Share failed'); }
@@ -225,6 +214,7 @@ export default function GameSidebar({
                                     <div className="flex-1 flex gap-2">
                                         <button
                                             onClick={() => onMoveClick(i * 2)}
+                                            aria-label={t('GameSidebar.goToMove', { move: moveHistory[i * 2] })}
                                             className={`flex-1 text-left px-3 py-1.5 rounded-lg transition-all text-sm font-medium ${historyIndex === (i * 2) && isViewingHistory
                                                 ? 'bg-amber-500 text-white shadow-md shadow-amber-500/20 scale-105 z-10'
                                                 : 'text-stone-700 dark:text-stone-300 hover:bg-stone-200 dark:hover:bg-white/10'
@@ -235,6 +225,7 @@ export default function GameSidebar({
                                         {moveHistory[i * 2 + 1] && (
                                             <button
                                                 onClick={() => onMoveClick(i * 2 + 1)}
+                                                aria-label={t('GameSidebar.goToMove', { move: moveHistory[i * 2 + 1] })}
                                                 className={`flex-1 text-left px-3 py-1.5 rounded-lg transition-all text-sm font-medium ${historyIndex === (i * 2 + 1) && isViewingHistory
                                                     ? 'bg-amber-500 text-white shadow-md shadow-amber-500/20 scale-105 z-10'
                                                     : 'text-stone-700 dark:text-stone-300 hover:bg-stone-200 dark:hover:bg-white/10'
@@ -250,11 +241,11 @@ export default function GameSidebar({
                     </ScrollArea>
                     <div className="p-3 lg:p-6 border-t border-stone-200 dark:border-white/5 bg-white/20 dark:bg-black/20">
                         <div className="flex gap-2 justify-center">
-                            <button onClick={() => navigateHistory('start')} className="p-2.5 rounded-xl text-stone-600 dark:text-stone-400 hover:bg-white dark:hover:bg-white/10 hover:text-amber-500 dark:hover:text-amber-400 transition-all disabled:opacity-30 border border-transparent hover:border-stone-200 dark:hover:border-white/10 shadow-sm" disabled={historyIndex < 0}>|&lt;</button>
-                            <button onClick={() => navigateHistory('prev')} className="p-2.5 rounded-xl text-stone-600 dark:text-stone-400 hover:bg-white dark:hover:bg-white/10 hover:text-amber-500 dark:hover:text-amber-400 transition-all disabled:opacity-30 border border-transparent hover:border-stone-200 dark:hover:border-white/10 shadow-sm" disabled={historyIndex < 0}>&lt;</button>
-                            <button onClick={exitHistoryView} className={`px-6 py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all ${isViewingHistory ? 'bg-amber-500 text-white shadow-lg shadow-amber-500/30' : 'bg-stone-200 dark:bg-white/5 text-stone-400 dark:text-stone-600'}`}>{t('Multiplayer.live')}</button>
-                            <button onClick={() => navigateHistory('next')} className="p-2.5 rounded-xl text-stone-600 dark:text-stone-400 hover:bg-white dark:hover:bg-white/10 hover:text-amber-500 dark:hover:text-amber-400 transition-all disabled:opacity-30 border border-transparent hover:border-stone-200 dark:hover:border-white/10 shadow-sm" disabled={!isViewingHistory}>&gt;</button>
-                            <button onClick={() => navigateHistory('end')} className="p-2.5 rounded-xl text-stone-600 dark:text-stone-400 hover:bg-white dark:hover:bg-white/10 hover:text-amber-500 dark:hover:text-amber-400 transition-all disabled:opacity-30 border border-transparent hover:border-stone-200 dark:hover:border-white/10 shadow-sm" disabled={!isViewingHistory}>&gt;|</button>
+                            <button onClick={() => navigateHistory('start')} aria-label={t('GameSidebar.firstMove')} className="p-2.5 rounded-xl text-stone-600 dark:text-stone-400 hover:bg-white dark:hover:bg-white/10 hover:text-amber-500 dark:hover:text-amber-400 transition-all disabled:opacity-30 border border-transparent hover:border-stone-200 dark:hover:border-white/10 shadow-sm" disabled={historyIndex < 0}>|&lt;</button>
+                            <button onClick={() => navigateHistory('prev')} aria-label={t('GameSidebar.previousMove')} className="p-2.5 rounded-xl text-stone-600 dark:text-stone-400 hover:bg-white dark:hover:bg-white/10 hover:text-amber-500 dark:hover:text-amber-400 transition-all disabled:opacity-30 border border-transparent hover:border-stone-200 dark:hover:border-white/10 shadow-sm" disabled={historyIndex < 0}>&lt;</button>
+                            <button onClick={exitHistoryView} aria-label={t('GameSidebar.backToLive')} className={`px-6 py-2.5 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all ${isViewingHistory ? 'bg-amber-500 text-white shadow-lg shadow-amber-500/30' : 'bg-stone-200 dark:bg-white/5 text-stone-400 dark:text-stone-600'}`}>{t('Multiplayer.live')}</button>
+                            <button onClick={() => navigateHistory('next')} aria-label={t('GameSidebar.nextMove')} className="p-2.5 rounded-xl text-stone-600 dark:text-stone-400 hover:bg-white dark:hover:bg-white/10 hover:text-amber-500 dark:hover:text-amber-400 transition-all disabled:opacity-30 border border-transparent hover:border-stone-200 dark:hover:border-white/10 shadow-sm" disabled={!isViewingHistory}>&gt;</button>
+                            <button onClick={() => navigateHistory('end')} aria-label={t('GameSidebar.lastMove')} className="p-2.5 rounded-xl text-stone-600 dark:text-stone-400 hover:bg-white dark:hover:bg-white/10 hover:text-amber-500 dark:hover:text-amber-400 transition-all disabled:opacity-30 border border-transparent hover:border-stone-200 dark:hover:border-white/10 shadow-sm" disabled={!isViewingHistory}>&gt;|</button>
                         </div>
                     </div>
                 </TabsContent>
@@ -271,7 +262,8 @@ export default function GameSidebar({
                             {chatMessages.map((msg, idx) => (
                                 <div key={idx} className="group flex flex-col animate-in slide-in-from-bottom-2 duration-300">
                                     <div className="bg-white dark:bg-stone-800/80 backdrop-blur-sm p-4 rounded-2xl border border-stone-100 dark:border-white/5 shadow-sm group-hover:shadow-md transition-shadow">
-                                        <p className="text-sm text-stone-700 dark:text-stone-300 leading-relaxed wrap-break-word">{msg}</p>
+                                        <p className={`text-[10px] font-black uppercase tracking-widest mb-1 ${msg.own ? 'text-amber-600 dark:text-amber-400' : 'text-blue-600 dark:text-blue-400'}`}>{msg.own ? t('GameSidebar.you') : t('GameSidebar.opponent')}</p>
+                                        <p className="text-sm text-stone-700 dark:text-stone-300 leading-relaxed wrap-break-word">{msg.message}</p>
                                     </div>
                                 </div>
                             ))}
@@ -287,7 +279,7 @@ export default function GameSidebar({
                                 placeholder={t('Multiplayer.typeMessage')}
                                 className="flex-1 bg-white dark:bg-stone-800/50 border border-stone-200 dark:border-white/10 rounded-2xl px-5 py-3 text-sm focus:ring-2 focus:ring-amber-500/50 outline-none transition-all shadow-inner"
                             />
-                            <button onClick={handleSend} className="p-3 bg-amber-500 text-white rounded-2xl hover:bg-amber-600 shadow-lg shadow-amber-500/20 active:scale-95 transition-all"><Send size={20} /></button>
+                            <button onClick={handleSend} aria-label={t('GameSidebar.sendMessage')} className="p-3 bg-amber-500 text-white rounded-2xl hover:bg-amber-600 shadow-lg shadow-amber-500/20 active:scale-95 transition-all"><Send size={20} /></button>
                         </div>
                     </div>
                 </TabsContent>
@@ -323,7 +315,7 @@ export default function GameSidebar({
                                 <code className="block w-full bg-stone-100 dark:bg-black/40 px-6 py-4 rounded-2xl border border-stone-200 dark:border-white/10 font-mono text-xl sm:text-3xl font-black text-center tracking-[0.2em] text-amber-600 dark:text-amber-500 shadow-inner break-all">{currentRoom}</code>
                                 <div className="flex gap-2">
                                     <button onClick={handleCopyRoom} className="flex-1 flex items-center justify-center gap-2 bg-stone-900 dark:bg-white text-white dark:text-stone-900 px-6 py-3.5 rounded-2xl font-black text-xs uppercase tracking-widest transition-all hover:scale-[1.02] active:scale-[0.98] shadow-lg">{copied ? <><Check size={16} /> {t('Multiplayer.copied')}</> : <><Copy size={16} /> {t('Multiplayer.copy')}</>}</button>
-                                    <button onClick={handleShareRoom} className="p-3.5 bg-blue-500 hover:bg-blue-600 text-white rounded-2xl transition-all shadow-lg active:scale-[0.98]"><Share2 size={20} /></button>
+                                    <button onClick={handleShareRoom} aria-label={t('GameSidebar.shareRoom')} className="p-3.5 bg-blue-500 hover:bg-blue-600 text-white rounded-2xl transition-all shadow-lg active:scale-[0.98]"><Share2 size={20} /></button>
                                 </div>
                             </div>
                         ) : <div className="text-center py-4 text-stone-400 dark:text-stone-600 font-mono italic text-sm">{t('Multiplayer.noActiveRoom')}</div>}

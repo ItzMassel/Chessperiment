@@ -2,7 +2,8 @@
 import 'server-only';
 import { auth } from "@/auth";
 import { revalidatePath } from "next/cache";
-import { createNotification } from "./notifications";
+import { createNotification } from "@/lib/notify";
+import { LIMITS, normalizeHandle, cleanText, isValidPhotoUrl } from "@/lib/marketplace-validation";
 import {
   getCreatorProfile as getProfile,
   getCreatorProfileByHandle as getProfileByHandle,
@@ -21,8 +22,8 @@ export interface CreatorProfile {
     photoUrl?: string;
     date_joined: Date;
     rating: number;
-    followers: string[];
-    following: string[];
+    followerCount: number;
+    followingCount: number;
 }
 
 export async function getMyCreatorProfile() {
@@ -67,13 +68,15 @@ export async function registerCreatorHandle(handle: string) {
         return { success: false, error: "Unauthorized" };
     }
 
-    const handleRegex = /^@?[a-zA-Z0-9_]{3,20}$/;
-    if (!handleRegex.test(handle)) {
+    // Stored as "@" + lowercase so "bob", "@bob" and "Bob" are all the same handle.
+    const normalized = normalizeHandle(handle);
+    if (!normalized) {
         return { success: false, error: "Handle must be 3-20 characters, alphanumeric or underscore." };
     }
 
     try {
-        await registerHandle(userId, handle, userName || handle, userImage || undefined);
+        const displayName = (userName || normalized).trim().slice(0, LIMITS.displayName) || normalized;
+        await registerHandle(userId, normalized, displayName, isValidPhotoUrl(userImage) ? userImage || undefined : undefined);
         revalidatePath('/editor');
         return { success: true };
     } catch (error) {
@@ -81,20 +84,40 @@ export async function registerCreatorHandle(handle: string) {
         if (msg.includes("already taken")) {
             return { success: false, error: "Handle already taken." };
         }
+        if (msg.includes("already exists")) {
+            return { success: false, error: "You already have a creator profile." };
+        }
         console.error("Error registering handle:", error);
         return { success: false, error: "Registration failed." };
     }
 }
 
-export async function updateCreatorProfile(data: Partial<CreatorProfile>) {
+export async function updateCreatorProfile(data: { displayName?: string; bio?: string; photoUrl?: string }) {
     const session = await auth();
     const userId = session?.user?.id;
     if (!userId) return { success: false, error: "Unauthorized" };
 
+    const updates: { displayName?: string; bio?: string; photoUrl?: string } = {};
+    if (data?.displayName !== undefined) {
+        const displayName = cleanText(data.displayName, LIMITS.displayName, 1);
+        if (displayName === null) return { success: false, error: `Display name must be 1-${LIMITS.displayName} characters.` };
+        updates.displayName = displayName;
+    }
+    if (data?.bio !== undefined) {
+        const bio = cleanText(data.bio, LIMITS.bio);
+        if (bio === null) return { success: false, error: `Bio can be at most ${LIMITS.bio} characters.` };
+        updates.bio = bio;
+    }
+    if (data?.photoUrl !== undefined) {
+        if (!isValidPhotoUrl(data.photoUrl)) return { success: false, error: "Photo must be a valid http(s) URL." };
+        updates.photoUrl = data.photoUrl;
+    }
+
     try {
-        await updateProfile(userId, data);
+        await updateProfile(userId, updates);
         revalidatePath('/dashboard');
-        if (data.handle) revalidatePath(`/u/${data.handle}`);
+        const profile = await getProfile(userId);
+        if (profile) revalidatePath(`/u/${profile.handle.replace(/^@/, '')}`);
         return { success: true };
     } catch (error) {
         console.error("Error updating profile:", error);
@@ -111,19 +134,23 @@ export async function followCreator(targetUserId: string) {
     try {
         await doFollow(userId, targetUserId);
 
+        const me = await getProfile(userId);
         await createNotification(
             targetUserId,
             'new_follower',
-            `${session?.user?.name || 'Someone'} started following you`,
-            undefined,
-            session?.user?.name || undefined,
-            session?.user?.image || undefined
+            `${me?.displayName || session?.user?.name || 'Someone'} started following you`,
+            me ? `/u/${me.handle.replace(/^@/, '')}` : undefined,
+            me?.handle || session?.user?.name || undefined,
+            me?.photoUrl || session?.user?.image || undefined
         );
 
         return { success: true };
     } catch (error) {
         if (error instanceof Error && error.message === "ALREADY_FOLLOWING") {
             return { success: false, error: "Already following this creator" };
+        }
+        if (error instanceof Error && error.message === "Creator not found") {
+            return { success: false, error: "Creator not found" };
         }
         console.error("Error following creator:", error);
         return { success: false, error: "Failed to follow creator" };

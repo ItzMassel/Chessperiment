@@ -40,6 +40,7 @@ const getOpenAI = () => {
 };
 
 const TOKEN_BUDGET = 400_000;
+const GENERIC_ERROR = 'The AI assistant ran into a problem. Please try again.';
 const CLIENT_TOOL_TIMEOUT_MS = 5 * 60 * 1000;
 
 function parseToolArgs(raw: string | object): Record<string, any> {
@@ -164,7 +165,8 @@ const openaiMessages = [
             job.chatMessages.push(toolMsg);
             emitJobEvent(job, 'chat_message', toolMsg);
           } catch (e) {
-            const errResult = JSON.stringify({ error: String(e) });
+            console.error(`[job:${job.id}] Server tool ${tc.function.name} failed:`, e);
+            const errResult = JSON.stringify({ error: 'Tool execution failed' });
             allResults.push({ tool_call_id: tc.id, content: errResult });
             const toolMsg: AIMessage = {
               id: uuidv4(),
@@ -236,16 +238,17 @@ const openaiMessages = [
     const errMsg = error instanceof Error ? error.message : String(error);
     console.error(`[job:${job.id}] Error:`, errMsg);
     job.status = 'error';
-    job.error = errMsg;
+    // Raw error text stays in the server log; clients only get a generic message.
+    job.error = GENERIC_ERROR;
     const errorMsg: AIMessage = {
       id: uuidv4(),
       role: 'assistant',
-      content: `Error: ${errMsg}`,
+      content: `Error: ${GENERIC_ERROR}`,
       timestamp: Date.now(),
     };
     job.chatMessages.push(errorMsg);
     emitJobEvent(job, 'chat_message', errorMsg);
-    emitJobEvent(job, 'error', { message: errMsg });
+    emitJobEvent(job, 'error', { message: GENERIC_ERROR });
     return;
   }
 

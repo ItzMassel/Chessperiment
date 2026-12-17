@@ -14,42 +14,86 @@ export interface SquareLogic {
 }
 
 export class SquareLogicRunner {
-    private static isExecuting: boolean = false;
-    private static pendingTriggers: Array<{ squareId: Square, type: string, context: any }> = [];
+    // Kept per board: the game server runs many rooms at once and the simulated boards of the
+    // legality check run square logic too, so one board that is busy (or failed half way) must
+    // never hold up another.
+    private static runs = new WeakMap<BoardClass, { isExecuting: boolean, pending: Array<{ squareId: Square, type: string, context: any }> }>();
     private static MAX_ITERATIONS = 20;
+
+    // Square variables are saved as a list of {name, value, isRandom, min, max} (that is what
+    // the square editor stores and what the game server hands over), but the runner works on a
+    // name -> value map. Converts the list once, and fills in the square's own name.
+    private static normalize(squareLogic: SquareLogic, squareId: Square): SquareLogic {
+        if (!squareLogic.squareId) squareLogic.squareId = squareId;
+        const variables: any = squareLogic.variables;
+        if (Array.isArray(variables)) {
+            const map: Record<string, any> = {};
+            const randomVars: Record<string, { min: number, max: number }> = { ...(squareLogic.randomVars || {}) };
+            for (const v of variables) {
+                const name = v?.name || v?.id;
+                if (!name) continue;
+                map[name] = v.value;
+                if (v.isRandom) randomVars[name] = { min: Number(v.min) || 0, max: Number(v.max) || 0 };
+            }
+            squareLogic.variables = map;
+            squareLogic.randomVars = randomVars;
+        } else if (!variables || typeof variables !== 'object') {
+            squareLogic.variables = {};
+        }
+        return squareLogic;
+    }
 
     static execute(squareId: Square, triggerType: string, context: any, board: BoardClass) {
         const squareLogic = (board as any).squareLogic?.[squareId];
         if (!squareLogic || !squareLogic.logic || !Array.isArray(squareLogic.logic)) return;
+        this.normalize(squareLogic, squareId);
 
-        if (this.isExecuting) {
-            this.pendingTriggers.push({ squareId, type: triggerType, context });
+        let run = this.runs.get(board);
+        if (!run) {
+            run = { isExecuting: false, pending: [] };
+            this.runs.set(board, run);
+        }
+
+        if (run.isExecuting) {
+            run.pending.push({ squareId, type: triggerType, context });
             return;
         }
 
-        this.isExecuting = true;
-        this.executeInternal(squareLogic, triggerType, context, board);
+        run.isExecuting = true;
+        try {
+            this.executeSafely(squareLogic, triggerType, context, board);
 
-        let iterations = 0;
-        while (this.pendingTriggers.length > 0 && iterations < this.MAX_ITERATIONS) {
-            const pending = this.pendingTriggers.shift()!;
-            const nextLogic = (board as any).squareLogic?.[pending.squareId];
-            if (nextLogic) {
-                this.executeInternal(nextLogic, pending.type, pending.context, board);
+            let iterations = 0;
+            while (run.pending.length > 0 && iterations < this.MAX_ITERATIONS) {
+                const pending = run.pending.shift()!;
+                const nextLogic = (board as any).squareLogic?.[pending.squareId];
+                if (nextLogic && Array.isArray(nextLogic.logic)) {
+                    this.executeSafely(this.normalize(nextLogic, pending.squareId), pending.type, pending.context, board);
+                }
+                iterations++;
             }
-            iterations++;
-        }
 
-        if (this.pendingTriggers.length > 0) {
-            console.warn('[SquareLogicRunner] Infinite loop risk detected. Clearing queue.');
-            this.pendingTriggers = [];
+            if (run.pending.length > 0) {
+                console.warn('[SquareLogicRunner] Infinite loop risk detected. Clearing queue.');
+            }
+        } finally {
+            // Whatever happened, the next run starts clean
+            run.pending = [];
+            run.isExecuting = false;
         }
+    }
 
-        this.isExecuting = false;
+    // A mistake in the logic of one square must not stop the move or the logic that comes after it.
+    private static executeSafely(squareLogic: SquareLogic, triggerType: string, context: any, board: BoardClass) {
+        try {
+            this.executeInternal(squareLogic, triggerType, context, board);
+        } catch (err) {
+            console.error(`[SquareLogicRunner] Logic of ${squareLogic.squareId} failed on ${triggerType}:`, err);
+        }
     }
 
     private static executeInternal(squareLogic: SquareLogic, triggerType: string, context: any, board: BoardClass) {
-        const triggers = squareLogic.logic.filter((b: any) => b.type === 'trigger' && b.id === triggerType);
+        const triggers = squareLogic.logic.filter((b: any) => b?.type === 'trigger' && b.id === triggerType);
         
         for (const trigger of triggers) {
             if (this.evaluateTriggerCondition(squareLogic, trigger, context, board)) {
@@ -100,9 +144,16 @@ export class SquareLogicRunner {
         }
     }
 
-    private static runBlock(squareLogic: SquareLogic, blockId: string, context: any, board: BoardClass) {
-        const block = squareLogic.logic.find((b: any) => b.instanceId === blockId);
+    // `seen` holds the blocks this chain already ran: blocks that lead back to one of them
+    // would otherwise run for ever.
+    private static runBlock(squareLogic: SquareLogic, blockId: string, context: any, board: BoardClass, seen: Set<string> = new Set()) {
+        const block = squareLogic.logic.find((b: any) => b?.instanceId === blockId);
         if (!block) return;
+        if (seen.has(blockId)) {
+            console.warn(`[SquareLogicRunner] Block ${blockId} of ${squareLogic.squareId} loops back to itself. Stopping the chain.`);
+            return;
+        }
+        seen.add(blockId);
 
         const vals = this.resolveSocketValues(squareLogic, block.socketValues);
 
@@ -173,14 +224,14 @@ export class SquareLogicRunner {
                 const result = this.evaluateComparison(left, block.socketValues?.op, right);
                 const branchId = result ? block.thenChildId : block.elseChildId;
                 if (branchId) {
-                    this.runBlock(squareLogic, branchId, context, board);
+                    this.runBlock(squareLogic, branchId, context, board, seen);
                 }
                 break;
             }
         }
 
         if (block.childId) {
-            this.runBlock(squareLogic, block.childId, context, board);
+            this.runBlock(squareLogic, block.childId, context, board, seen);
         }
     }
 

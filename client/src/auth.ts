@@ -30,11 +30,18 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         async jwt(params) {
             const token = await authConfig.callbacks.jwt(params);
             // The name lives in the JWT from login time; refresh it from the DB so renames show up.
+            // The same lookup enforces sessions: a JWT whose user no longer exists (deleted account) or
+            // whose sessionVersion is older than the user's current one (password reset) is dropped.
             if (token.sub && process.env.SUPABASE_DB_URL) {
                 try {
-                    const [row] = await getDb().select({ name: users.name })
+                    const [row] = await getDb().select({ name: users.name, sessionVersion: users.sessionVersion })
                         .from(users).where(eq(users.id, token.sub)).limit(1);
-                    if (row?.name) token.name = row.name;
+                    if (!row) return null;
+                    // Tokens issued before sessionVersion existed carry no `sv`: treat as 0.
+                    const tokenVersion = params.user ? row.sessionVersion : ((token.sv as number | undefined) ?? 0);
+                    if (tokenVersion !== row.sessionVersion) return null;
+                    token.sv = row.sessionVersion;
+                    if (row.name) token.name = row.name;
                 } catch (error) {
                     console.error("Could not refresh user name for session:", error);
                 }

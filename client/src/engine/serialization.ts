@@ -133,7 +133,8 @@ export class GameSerializer {
         const gridType = migratedRuleset.topology.type === 'hex' ? 'hex' : 'square';
         const width = topology.params?.width ?? 8;
         const height = topology.params?.height ?? 8;
-        const board = new BoardClass(undefined, undefined, width, height, gridType);
+        // An empty board: the pieces come from the ruleset, not from the standard start position
+        const board = new BoardClass({}, undefined, width, height, gridType);
         
         // Set topology
         board.topology = topology;
@@ -156,7 +157,7 @@ export class GameSerializer {
         }
         
         // Restore game state
-        (board as any).turn = migratedRuleset.gameState.turn;
+        board.setTurn(migratedRuleset.gameState.turn);
         
         return board;
     }

@@ -1,4 +1,4 @@
-import { eq, and, desc, sql, asc, like, or, inArray } from 'drizzle-orm';
+import { eq, and, desc, sql, asc, getTableColumns } from 'drizzle-orm';
 import { db } from './index';
 import { marketplaceItems as mi, marketplaceReviews as mr, marketplaceReports as mrep } from './schema';
 import type { MarketplaceItem, Review } from '@/lib/marketplace-types';
@@ -43,77 +43,77 @@ function rowToReview(row: any): Review {
 
 // ==================== QUERIES ====================
 
+// List/search results never carry the (potentially large) published snapshot; it is only loaded
+// for a single item on request (play/fork).
+const { configData: _omitConfigData, ...listColumns } = getTableColumns(mi);
+
 export async function getMarketplaceItems(query?: {
   type?: 'board' | 'pieces' | 'game';
   sort?: string;
   limit?: number;
 }): Promise<MarketplaceItem[]> {
-  let queryBuilder = db.select().from(mi);
+  const requested = Number(query?.limit);
+  const limit = Number.isFinite(requested) && requested >= 1 ? Math.min(Math.floor(requested), 100) : 100;
 
-  if (query?.type) {
-    queryBuilder = queryBuilder.where(eq(mi.type, query.type)) as any;
+  // Sort in the database so the limit is applied to the correctly ordered list.
+  let orderBy;
+  switch (query?.sort) {
+    case 'rating':
+      orderBy = [desc(mi.rating), desc(mi.reviewCount), desc(mi.datePublished)];
+      break;
+    case 'most_reviewed':
+      orderBy = [desc(mi.reviewCount), desc(mi.datePublished)];
+      break;
+    case 'most_viewed':
+      orderBy = [desc(mi.views), desc(mi.datePublished)];
+      break;
+    case 'newest':
+    default:
+      orderBy = [desc(mi.datePublished)];
   }
 
-  const rows = await (queryBuilder as any).limit(query?.limit || 100);
-  let items = rows.map(rowToMarketplaceItem);
-
-  if (query?.sort) {
-    switch (query.sort) {
-      case 'rating':
-        items.sort((a: any, b: any) => b.rating - a.rating);
-        break;
-      case 'most_reviewed':
-        items.sort((a: any, b: any) => b.reviewCount - a.reviewCount);
-        break;
-      case 'most_viewed':
-        items.sort((a: any, b: any) => b.views - a.views);
-        break;
-      case 'newest':
-      default:
-        items.sort((a: any, b: any) => new Date(b.date_published).getTime() - new Date(a.date_published).getTime());
-    }
-  }
-
-  return items;
+  const rows = await db.select(listColumns)
+    .from(mi)
+    .where(query?.type ? eq(mi.type, query.type) : undefined)
+    .orderBy(...orderBy)
+    .limit(limit);
+  return rows.map(rowToMarketplaceItem);
 }
 
-export async function getMarketplaceItem(id: string): Promise<MarketplaceItem | null> {
-  const [row] = await db.select().from(mi).where(eq(mi.id, id)).limit(1);
+/** `withConfig` loads the published snapshot (config_data); leave it off for anything sent to browsers. */
+export async function getMarketplaceItem(id: string, options?: { withConfig?: boolean }): Promise<MarketplaceItem | null> {
+  const [row] = await db.select(options?.withConfig ? getTableColumns(mi) : listColumns)
+    .from(mi)
+    .where(eq(mi.id, id))
+    .limit(1);
   if (!row) return null;
   return rowToMarketplaceItem(row);
 }
 
 export async function searchMarketplaceItems(searchQuery: string, type?: string): Promise<MarketplaceItem[]> {
-  const keywords = searchQuery.toLowerCase().split(/\s+/).filter(Boolean);
+  // Every word must match (AND), checked in the database so the limit applies to real matches.
+  const keywords = [...new Set(searchQuery.toLowerCase().split(/\s+/).filter(Boolean))]
+    .map(k => k.slice(0, 40))
+    .slice(0, 10);
   if (keywords.length === 0) return [];
 
-  let queryBuilder = db.select().from(mi);
-  const conditions = [];
+  const conditions = keywords.map(k => sql`${mi.searchKeywords} ? ${k}`);
+  if (type) conditions.push(eq(mi.type, type));
 
-  if (type) {
-    conditions.push(eq(mi.type, type));
-  }
-
-  conditions.push(sql`${mi.searchKeywords} ? ${keywords[0]}`);
-
-  const rows = await (queryBuilder as any).where(and(...conditions)).limit(50);
-  let items = rows.map(rowToMarketplaceItem);
-
-  if (keywords.length > 1) {
-    items = items.filter((item: any) => {
-      const kw = item.searchKeywords || [];
-      return keywords.every(k => kw.includes(k));
-    });
-  }
-
-  return items;
+  const rows = await db.select(listColumns)
+    .from(mi)
+    .where(and(...conditions))
+    .orderBy(desc(mi.datePublished))
+    .limit(50);
+  return rows.map(rowToMarketplaceItem);
 }
 
 export async function getCreatorMarketplaceItems(handle: string): Promise<MarketplaceItem[]> {
-  const queryHandle = handle.startsWith('@') ? handle : `@${handle}`;
-  const rows = await db.select()
+  const normalized = handle.trim().replace(/^@/, '').toLowerCase();
+  const rows = await db.select(listColumns)
     .from(mi)
-    .where(eq(mi.creatorHandle, queryHandle))
+    .where(sql`lower(ltrim(${mi.creatorHandle}, '@')) = ${normalized}`)
+    .orderBy(desc(mi.datePublished))
     .limit(50);
   return rows.map(rowToMarketplaceItem);
 }
@@ -139,6 +139,7 @@ export async function createMarketplaceItem(item: Omit<MarketplaceItem, 'id' | '
     previewConfig: item.preview_config || null,
     sourceType: item.sourceType || null,
     sourceId: item.sourceId || null,
+    configData: item.config_data ?? null,
   } as any).returning({ id: mi.id });
   return row.id;
 }
@@ -172,6 +173,23 @@ export async function upsertMarketplaceItem(id: string, data: any): Promise<void
   await db.insert(mi).values(data).onConflictDoUpdate({ target: mi.id, set: data });
 }
 
+/**
+ * Called before a source project/board/piece set is deleted: published items keep working from
+ * their own snapshot. Items published before snapshots existed get one made from the source here.
+ */
+export async function detachMarketplaceSource(
+  sourceType: 'project' | 'board' | 'pieceSet',
+  sourceId: string,
+  snapshot: unknown,
+  executor: any = db,
+): Promise<void> {
+  const set: any = { sourceId: null };
+  if (snapshot) set.configData = sql`COALESCE(${mi.configData}, ${JSON.stringify(snapshot)}::jsonb)`;
+  await executor.update(mi)
+    .set(set)
+    .where(and(eq(mi.sourceType, sourceType), eq(mi.sourceId, sourceId)));
+}
+
 // ==================== REVIEWS ====================
 
 export async function getReviews(marketplaceItemId: string): Promise<Review[]> {
@@ -193,45 +211,57 @@ export async function addReview(
     text: string;
   }
 ): Promise<void> {
-  await db.insert(mr).values({
-    marketplaceItemId,
-    userId: review.userId,
-    creatorHandle: review.creatorHandle || null,
-    displayName: review.displayName,
-    rating: review.rating,
-    text: review.text,
-    createdAt: new Date(),
-  });
+  // The unique (item, user) index turns a concurrent second review into a no-op insert, in which
+  // case the rating totals must not be touched either.
+  await db.transaction(async (tx) => {
+    const inserted = await tx.insert(mr).values({
+      marketplaceItemId,
+      userId: review.userId,
+      creatorHandle: review.creatorHandle || null,
+      displayName: review.displayName,
+      rating: review.rating,
+      text: review.text,
+      createdAt: new Date(),
+    }).onConflictDoNothing().returning({ id: mr.id });
+    if (inserted.length === 0) throw new Error('ALREADY_REVIEWED');
 
-  await db.update(mi)
-    .set({
-      starsTotal: sql`${mi.starsTotal} + ${review.rating}`,
-      starsCount: sql`${mi.starsCount} + 1`,
-      reviewCount: sql`${mi.reviewCount} + 1`,
-      rating: sql`(${mi.starsTotal} + ${review.rating})::float / (${mi.starsCount} + 1)`,
-    })
-    .where(eq(mi.id, marketplaceItemId));
+    await tx.update(mi)
+      .set({
+        starsTotal: sql`${mi.starsTotal} + ${review.rating}`,
+        starsCount: sql`${mi.starsCount} + 1`,
+        reviewCount: sql`${mi.reviewCount} + 1`,
+        rating: sql`(${mi.starsTotal} + ${review.rating})::float / (${mi.starsCount} + 1)`,
+      })
+      .where(eq(mi.id, marketplaceItemId));
+  });
 }
 
 export async function deleteReviewFromItem(marketplaceItemId: string, reviewId: string, userId: string): Promise<void> {
+  // The review must belong to this item, otherwise the totals of a different item would be lowered.
   const [row] = await db.select({ rating: mr.rating, userId: mr.userId })
     .from(mr)
-    .where(eq(mr.id, reviewId))
+    .where(and(eq(mr.id, reviewId), eq(mr.marketplaceItemId, marketplaceItemId)))
     .limit(1);
 
   if (!row) throw new Error('REVIEW_NOT_FOUND');
   if (row.userId !== userId) throw new Error('NOT_OWNER');
 
-  await db.delete(mr).where(eq(mr.id, reviewId));
+  await db.transaction(async (tx) => {
+    // Only adjust the totals if this call actually removed the row (guards against double submits).
+    const deleted = await tx.delete(mr)
+      .where(and(eq(mr.id, reviewId), eq(mr.marketplaceItemId, marketplaceItemId), eq(mr.userId, userId)))
+      .returning({ rating: mr.rating });
+    if (deleted.length === 0) throw new Error('REVIEW_NOT_FOUND');
 
-  await db.update(mi)
-    .set({
-      starsTotal: sql`GREATEST(${mi.starsTotal} - ${row.rating}, 0)`,
-      starsCount: sql`GREATEST(${mi.starsCount} - 1, 0)`,
-      reviewCount: sql`GREATEST(${mi.reviewCount} - 1, 0)`,
-      rating: sql`CASE WHEN ${mi.starsCount} - 1 > 0 THEN (${mi.starsTotal} - ${row.rating})::float / (${mi.starsCount} - 1) ELSE 0 END`,
-    })
-    .where(eq(mi.id, marketplaceItemId));
+    await tx.update(mi)
+      .set({
+        starsTotal: sql`GREATEST(${mi.starsTotal} - ${deleted[0].rating}, 0)`,
+        starsCount: sql`GREATEST(${mi.starsCount} - 1, 0)`,
+        reviewCount: sql`GREATEST(${mi.reviewCount} - 1, 0)`,
+        rating: sql`CASE WHEN ${mi.starsCount} - 1 > 0 THEN (${mi.starsTotal} - ${deleted[0].rating})::float / (${mi.starsCount} - 1) ELSE 0 END`,
+      })
+      .where(eq(mi.id, marketplaceItemId));
+  });
 }
 
 export async function hasUserReviewed(marketplaceItemId: string, userId: string): Promise<boolean> {

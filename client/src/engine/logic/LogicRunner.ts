@@ -11,10 +11,23 @@ interface LogicPiece extends Piece {
 }
 
 export class LogicRunner {
-    // Prevent infinite recursion
-    private static pendingTriggers: Array<{ pieceId: string, type: string, context: any }> = [];
-    private static isExecuting: boolean = false;
+    // Prevent infinite recursion. Kept per board: the game server runs many rooms at once and
+    // the simulated boards of the legality check run logic too, so one board that is busy (or
+    // that failed half way) must never hold up another.
+    private static runs = new WeakMap<BoardClass, { isExecuting: boolean, pending: Array<{ piece: LogicPiece, type: string, context: any }> }>();
     private static MAX_ITERATIONS = 20;
+
+    // Triggers that fire while a move is being played (the others fire once the turn has passed).
+    private static MOVE_TRIGGERS = new Set(['on-move', 'on-captured', 'on-is-captured', 'on-capture']);
+
+    private static runState(board: BoardClass) {
+        let run = this.runs.get(board);
+        if (!run) {
+            run = { isExecuting: false, pending: [] };
+            this.runs.set(board, run);
+        }
+        return run;
+    }
     
     // Effect executor for enqueueing effects
     private static effectExecutor: EffectExecutor | null = null;
@@ -68,7 +81,7 @@ export class LogicRunner {
 
     // What a trigger fired by another block needs to know about the move in progress.
     private static followUpContext(context: any) {
-        return { attacker: context.attacker, duringMove: context.duringMove || context.to !== undefined };
+        return { attacker: context.attacker, duringMove: context.duringMove || context.to !== undefined, movePhase: context.movePhase };
     }
 
     static execute(piece: LogicPiece, triggerType: string, context: any, board: BoardClass, effectExecutor?: EffectExecutor) {
@@ -78,60 +91,76 @@ export class LogicRunner {
         if (effectExecutor) {
             this.effectExecutor = effectExecutor;
         }
+        if (context && typeof context === 'object' && context.movePhase === undefined) {
+            context.movePhase = this.MOVE_TRIGGERS.has(triggerType);
+        }
 
         // Queue trigger if already executing
-        if (this.isExecuting) {
-            this.pendingTriggers.push({ pieceId: piece.id, type: triggerType, context });
+        const run = this.runState(board);
+        if (run.isExecuting) {
+            run.pending.push({ piece, type: triggerType, context });
             return;
         }
 
-        this.isExecuting = true;
-        this.executeInternal(piece, triggerType, context, board);
+        run.isExecuting = true;
+        try {
+            this.executeSafely(piece, triggerType, context, board);
 
-        // Process queue
-        let iterations = 0;
-        while (this.pendingTriggers.length > 0 && iterations < this.MAX_ITERATIONS) {
-            const pending = this.pendingTriggers.shift()!;
-            // Fetch piece again in case it changed/moved
-            const currentPiece = board.getPiece(pending.context.square || piece.position); 
-            // Fallback to original piece instance if living on board, but 'piece' ref might be stale if it moved?
-            // Actually 'piece' objects are mutated in this engine mostly.
-            // But if we look up by ID it's safer.
-            // For now, let's use the pieces passed or find them.
-            
-            // To keep it simple: just run on the original piece object reference if possible, 
-            // or find it in board if needed. 
-            // Since pieces are objects, we can just use the object if it's still valid.
-            const targetPiece = (currentPiece?.id === pending.pieceId) ? currentPiece : piece;
-            
-            if (targetPiece && (targetPiece as any).isCustom) {
-                this.executeInternal(targetPiece as LogicPiece, pending.type, pending.context, board);
+            // Process queue
+            let iterations = 0;
+            while (run.pending.length > 0 && iterations < this.MAX_ITERATIONS) {
+                const pending = run.pending.shift()!;
+                // The piece may have moved since it was queued; pieces are mutated in place,
+                // so look it up by id and fall back to the queued object.
+                const onBoard = board.getPiece(pending.piece.position);
+                const targetPiece = (onBoard?.id === pending.piece.id ? onBoard : pending.piece) as LogicPiece;
+
+                if (targetPiece && (targetPiece as any).isCustom && Array.isArray(targetPiece.logic)) {
+                    this.executeSafely(targetPiece, pending.type, pending.context, board);
+                }
+                iterations++;
             }
-            iterations++;
-        }
 
-        if (this.pendingTriggers.length > 0) {
-            console.warn('[LogicRunner] Infinite loop risk loop detected. Clearing queue.');
-            this.pendingTriggers = [];
+            if (run.pending.length > 0) {
+                console.warn('[LogicRunner] Infinite loop risk loop detected. Clearing queue.');
+            }
+        } finally {
+            // Whatever happened, the next run starts clean
+            run.pending = [];
+            run.isExecuting = false;
         }
+    }
 
-        this.isExecuting = false;
+    // A mistake in one piece's logic must not stop the move or the logic that comes after it.
+    private static executeSafely(piece: LogicPiece, triggerType: string, context: any, board: BoardClass) {
+        try {
+            this.executeInternal(piece, triggerType, context, board);
+        } catch (err) {
+            console.error(`[LogicRunner] Logic of ${piece.id} failed on ${triggerType}:`, err);
+        }
     }
 
     // Fires only triggers with checkFrequency === 'every-square' for the given triggerType.
     // Used when a sliding piece passes through intermediate squares.
     static executeForIntermediateSquare(piece: LogicPiece, triggerType: string, context: any, board: BoardClass) {
         if (!piece.logic || !Array.isArray(piece.logic)) return;
+        if (context && typeof context === 'object' && context.movePhase === undefined) {
+            context.movePhase = this.MOVE_TRIGGERS.has(triggerType);
+        }
 
         const triggers = piece.logic.filter((b: any) =>
-            b.type === 'trigger' && b.id === triggerType && b.checkFrequency === 'every-square'
+            b?.type === 'trigger' && b.id === triggerType && b.checkFrequency === 'every-square'
         );
 
         for (const trigger of triggers) {
-            if (this.evaluateTriggerCondition(piece, trigger, context, board)) {
-                if (trigger.childId) {
-                    this.runBlock(piece, trigger.childId, context, board);
+            try {
+                if (this.evaluateTriggerCondition(piece, trigger, context, board)) {
+                    if (trigger.childId) {
+                        this.runBlock(piece, trigger.childId, context, board);
+                    }
                 }
+            } catch (err) {
+                console.error(`[LogicRunner] Logic of ${piece.id} failed on ${triggerType}:`, err);
             }
         }
     }
@@ -142,7 +171,7 @@ export class LogicRunner {
         if (triggerType === 'on-is-captured') {
             // Fires on the victim only
             const triggers = piece.logic.filter((b: any) =>
-                b.type === 'trigger' && (b.id === 'on-is-captured' || b.id === 'on-capture')
+                b?.type === 'trigger' && (b.id === 'on-is-captured' || b.id === 'on-capture')
             );
             for (const trigger of triggers) {
                 if (this.evaluateTriggerCondition(piece, trigger, context, board)) {
@@ -157,7 +186,7 @@ export class LogicRunner {
         if (triggerType === 'on-captured') {
             // Fires on the attacker only (when this piece captures another)
             const triggers = piece.logic.filter((b: any) =>
-                b.type === 'trigger' && b.id === 'on-captured'
+                b?.type === 'trigger' && b.id === 'on-captured'
             );
             for (const trigger of triggers) {
                 if (this.evaluateTriggerCondition(piece, trigger, context, board)) {
@@ -169,7 +198,7 @@ export class LogicRunner {
             return;
         }
 
-        const triggers = piece.logic.filter((b: any) => b.type === 'trigger' && b.id === targetType);
+        const triggers = piece.logic.filter((b: any) => b?.type === 'trigger' && b.id === targetType);
         
         for (const trigger of triggers) {
             if (this.evaluateTriggerCondition(piece, trigger, context, board)) {
@@ -217,12 +246,15 @@ export class LogicRunner {
 
             case 'on-environment':
                 const [col, row] = toCoords(piece.position);
-                const isWhiteSquare = (col + row) % 2 === 0;
+                // a1 (0, 0) is a dark square
+                const isWhiteSquare = (col + row) % 2 === 1;
                 
                 // Check square tag conditions
                 if (vals.condition === 'White Square') return isWhiteSquare;
                 if (vals.condition === 'Black Square') return !isWhiteSquare;
-                if (vals.condition === 'Is Attacked') return context.isAttacked || false;
+                if (vals.condition === 'Is Attacked') {
+                    return board.isSquareAttacked(piece.position, piece.color === 'white' ? 'black' : 'white');
+                }
                 
                 // Check square tags from context
                 if (context.squareTags && vals.tag) {
@@ -272,9 +304,16 @@ export class LogicRunner {
         }
     }
 
-    private static runBlock(piece: LogicPiece, blockId: string, context: any, board: BoardClass) {
-        const block = piece.logic.find((b: any) => b.instanceId === blockId);
+    // `seen` holds the blocks this chain already ran: blocks that lead back to one of them
+    // would otherwise run for ever.
+    private static runBlock(piece: LogicPiece, blockId: string, context: any, board: BoardClass, seen: Set<string> = new Set()) {
+        const block = piece.logic.find((b: any) => b?.instanceId === blockId);
         if (!block) return;
+        if (seen.has(blockId)) {
+            console.warn(`[LogicRunner] Block ${blockId} of ${piece.id} loops back to itself. Stopping the chain.`);
+            return;
+        }
+        seen.add(blockId);
 
         const vals = this.resolveSocketValues(piece, block.socketValues, context, board);
 
@@ -322,12 +361,20 @@ export class LogicRunner {
                 }
                 break;
 
-            case 'cooldown':
-                if (vals.duration) {
-                    const d = Number(vals.duration);
-                    if (d > 0) piece.variables['cooldown'] = d; 
+            case 'cooldown': {
+                // The piece cannot move for this many of its own turns. A half-move is one move
+                // by one side, so only every second one is the piece's own turn. (Unit "seconds"
+                // of older pieces has no meaning on a turn-based board and counts as full moves.)
+                const d = Math.floor(Number(vals.duration));
+                const turns = vals.unit === 'half-moves' ? Math.floor(d / 2) : d;
+                if (turns > 0) {
+                    // The counter ticks down when its owner's turn starts. Set during a move, or
+                    // while the other side is to move, that tick is still to come and does not block.
+                    const tickPending = context.movePhase || board.getTurn() !== piece.color;
+                    piece.variables['cooldown'] = turns + (tickPending ? 1 : 0);
                 }
                 break;
+            }
 
             case 'explode':
                 if (vals.radius !== undefined) {
@@ -428,7 +475,7 @@ export class LogicRunner {
                 const result = this.evaluateComparison(vals.left, vals.op, vals.right);
                 const branchId = result ? block.thenChildId : block.elseChildId;
                 if (branchId) {
-                    this.runBlock(piece, branchId, context, board);
+                    this.runBlock(piece, branchId, context, board, seen);
                 }
                 break;
             }
@@ -456,7 +503,7 @@ export class LogicRunner {
         }
 
         if (block.childId) {
-            this.runBlock(piece, block.childId, context, board);
+            this.runBlock(piece, block.childId, context, board, seen);
         }
     }
 

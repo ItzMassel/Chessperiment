@@ -34,8 +34,8 @@ export function NotificationBell() {
         setLoading(true);
         try {
             const [notifs, count] = await Promise.all([
-                getNotifications(session.user.id),
-                getUnreadNotificationCount(session.user.id),
+                getNotifications(),
+                getUnreadNotificationCount(),
             ]);
             setNotifications(notifs);
             setUnreadCount(count);
@@ -46,7 +46,7 @@ export function NotificationBell() {
 
     const handleMarkAllRead = async () => {
         if (!session?.user?.id) return;
-        await markAllNotificationsRead(session.user.id);
+        await markAllNotificationsRead();
         setNotifications(prev => prev.map(n => ({ ...n, read: true })));
         setUnreadCount(0);
     };

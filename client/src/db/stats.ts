@@ -5,7 +5,7 @@ import { db } from './index';
 import {
   userStats, gameHistory, projects, boards, pieceSets, customPieces, pixelPieces,
   notifications, creatorProfiles, marketplaceItems, marketplaceReviews, marketplaceReports,
-  communityFeedback, users, verificationTokens,
+  communityFeedback, users, verificationTokens, creatorFollows,
 } from './schema';
 import type { GameResult, UserStats } from '@/types/firestore';
 
@@ -139,6 +139,7 @@ export async function deleteUserAccount(userId: string): Promise<void> {
         sql`${creatorProfiles.followers} @> ${asJson}::jsonb`,
         sql`${creatorProfiles.following} @> ${asJson}::jsonb`,
       ));
+    await tx.delete(creatorFollows).where(or(eq(creatorFollows.userId, userId), eq(creatorFollows.creatorId, userId)));
     await tx.delete(creatorProfiles).where(eq(creatorProfiles.userId, userId));
 
     // Everything else keyed to the user id.

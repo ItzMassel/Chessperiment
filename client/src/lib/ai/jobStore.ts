@@ -82,6 +82,14 @@ export function getJob(id: string): Job | undefined {
   return jobs.get(id);
 }
 
+export function countActiveJobsForUser(userId: string): number {
+  let n = 0;
+  for (const job of jobs.values()) {
+    if (job.userId === userId && job.status !== 'done' && job.status !== 'error') n++;
+  }
+  return n;
+}
+
 export function validateJobSecret(id: string, secret: string): Job | null {
   const job = jobs.get(id);
   if (!job) return null;
@@ -124,7 +132,16 @@ export function subscribeToJob(
 setInterval(() => {
   const cutoff = Date.now() - 2 * 60 * 60 * 1000;
   for (const [id, job] of jobs) {
-    if ((job.status === 'done' || job.status === 'error') && job.createdAt < cutoff) {
+    // Delete old jobs in ANY state: a job stuck in pending/running/waiting_for_client would
+    // otherwise stay in memory forever.
+    if (job.createdAt < cutoff) {
+      if (job.status !== 'done' && job.status !== 'error') {
+        job.status = 'error';
+        job.error = 'Job expired';
+        job.pendingClientResult?.reject(new Error('Job expired'));
+        job.pendingClientResult = null;
+        job.subscribers.clear();
+      }
       jobs.delete(id);
     }
   }

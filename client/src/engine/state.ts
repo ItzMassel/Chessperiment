@@ -55,6 +55,11 @@ export class BoardStateManager {
         else this.activeSquares.delete(square);
     }
 
+    /** True for a square that is part of the board (it may still be switched off). */
+    hasSquare(square: Square): boolean {
+        return Object.prototype.hasOwnProperty.call(this.squares, square);
+    }
+
     getPiece(square: Square): PieceState | null {
         return this.squares[square] || null;
     }

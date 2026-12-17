@@ -1,7 +1,7 @@
 "use server";
 import 'server-only';
 import { auth } from "@/auth";
-import { createNotification as createNotif, getNotifications as getNotifs, getUnreadNotificationCount as getUnreadCount, markNotificationRead as markRead, markAllNotificationsRead as markAllRead } from "@/db";
+import { getNotifications as getNotifs, getUnreadNotificationCount as getUnreadCount, markNotificationRead as markRead, markAllNotificationsRead as markAllRead } from "@/db";
 
 export interface AppNotification {
     id?: string;
@@ -15,31 +15,28 @@ export interface AppNotification {
     actorPhotoUrl?: string;
 }
 
-export async function createNotification(
-    userId: string,
-    type: AppNotification['type'],
-    message: string,
-    link?: string,
-    actorHandle?: string,
-    actorPhotoUrl?: string
-) {
-    try {
-        await createNotif(userId, type as any, message, link, actorHandle, actorPhotoUrl);
-    } catch (error) {
-        console.error("Error creating notification:", error);
-    }
-}
+// Every action here acts on the signed-in user's own notifications; the user id always comes from
+// the session, never from the caller. Creating notifications lives in "@/lib/notify" (server-only).
 
-export async function getNotifications(userId: string, limit = 20): Promise<AppNotification[]> {
+export async function getNotifications(limit = 20): Promise<AppNotification[]> {
+    const session = await auth();
+    const userId = session?.user?.id;
+    if (!userId) return [];
+
+    const safeLimit = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), 100) : 20;
     try {
-        return await getNotifs(userId, limit);
+        return await getNotifs(userId, safeLimit);
     } catch (error) {
         console.error("Error fetching notifications:", error);
         return [];
     }
 }
 
-export async function getUnreadNotificationCount(userId: string): Promise<number> {
+export async function getUnreadNotificationCount(): Promise<number> {
+    const session = await auth();
+    const userId = session?.user?.id;
+    if (!userId) return 0;
+
     try {
         return await getUnreadCount(userId);
     } catch (error) {
@@ -49,14 +46,22 @@ export async function getUnreadNotificationCount(userId: string): Promise<number
 }
 
 export async function markNotificationRead(notificationId: string) {
+    const session = await auth();
+    const userId = session?.user?.id;
+    if (!userId) return;
+
     try {
-        await markRead(notificationId);
+        await markRead(notificationId, userId);
     } catch (error) {
         console.error("Error marking notification read:", error);
     }
 }
 
-export async function markAllNotificationsRead(userId: string) {
+export async function markAllNotificationsRead() {
+    const session = await auth();
+    const userId = session?.user?.id;
+    if (!userId) return;
+
     try {
         await markAllRead(userId);
     } catch (error) {

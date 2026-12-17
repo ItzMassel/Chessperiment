@@ -20,8 +20,43 @@ import { getPresetRules } from '@/lib/standardPiecePresets';
 import { useTutorialOptional } from '@/components/tutorial';
 import { v4 as uuidv4 } from 'uuid';
 import MoveNotationPage from '@/components/editor/MoveNotation';
+import { toast } from 'sonner';
+import { removePlacedCopies, patchPieceInList, fitWithin } from './pieceHelpers';
 
 export type EditMode = 'design' | 'moves';
+
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+const IMAGE_SIZES = [256, 192, 128, 96];
+const MAX_STORED_IMAGE_CHARS = 400_000;
+
+/** Loads the file, scales it to fit IMAGE_SIZES[0] (smaller if the result is still too big). Null if it never gets small enough. */
+async function downscaleImage(file: File): Promise<string | null> {
+    const url = URL.createObjectURL(file);
+    try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+            const el = new window.Image();
+            el.onload = () => resolve(el);
+            el.onerror = () => reject(new Error('Could not read image'));
+            el.src = url;
+        });
+        const naturalWidth = img.naturalWidth || IMAGE_SIZES[0];
+        const naturalHeight = img.naturalHeight || IMAGE_SIZES[0];
+        for (const max of IMAGE_SIZES) {
+            const { width, height } = fitWithin(naturalWidth, naturalHeight, max);
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return null;
+            ctx.drawImage(img, 0, 0, width, height);
+            const out = canvas.toDataURL('image/png');
+            if (out.length <= MAX_STORED_IMAGE_CHARS) return out;
+        }
+        return null;
+    } finally {
+        URL.revokeObjectURL(url);
+    }
+}
 
 interface PageClientProps {
     projectId: string;
@@ -69,6 +104,12 @@ export default function PageClient({ projectId }: PageClientProps) {
     const SAVE_DEBOUNCE_MS = 1500;
     const lastSavedDataRef = useRef(JSON.stringify({ name: currentName, variables: currentVariables }));
 
+    // Latest values for the AI tool handlers, which can run between two renders.
+    const selectedPieceIdRef = useRef<string | null>(null);
+    selectedPieceIdRef.current = selectedPieceId;
+    const editingColorRef = useRef(editingColor);
+    editingColorRef.current = editingColor;
+
     const searchParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
     const initialPieceId = searchParams?.get('pieceId');
 
@@ -76,6 +117,7 @@ export default function PageClient({ projectId }: PageClientProps) {
         const targetPieces = optionalPieces || project?.customPieces || [];
         const piece = targetPieces.find(p => p.id === pieceId || p.name === pieceId);
         if (piece) {
+            selectedPieceIdRef.current = piece.id || piece.name;
             setSelectedPieceId(piece.id || piece.name);
             setCurrentName(piece.name);
             setCurrentPixelsWhite(piece.pixelsWhite);
@@ -148,29 +190,25 @@ export default function PageClient({ projectId }: PageClientProps) {
 
     const handleSavePiece = async (overrides?: Partial<CustomPiece>, silent: boolean = false) => {
         if (!project || !selectedPieceId) return;
+        const targetId = selectedPieceId;
+        let found = false;
 
-        // 1. Calculate the updated piece
-        const pieceToUpdate = project.customPieces.find(p => p.id === selectedPieceId || p.name === selectedPieceId);
-        if (!pieceToUpdate) return;
-
-        const updatedPiece: CustomPiece = {
-            ...pieceToUpdate,
-            name: overrides?.name ?? currentName,
-            pixelsWhite: overrides?.pixelsWhite ?? (pieceToUpdate.id === selectedPieceId || pieceToUpdate.name === selectedPieceId ? currentPixelsWhite : pieceToUpdate.pixelsWhite),
-            pixelsBlack: overrides?.pixelsBlack ?? (pieceToUpdate.id === selectedPieceId || pieceToUpdate.name === selectedPieceId ? currentPixelsBlack : pieceToUpdate.pixelsBlack),
-            imageWhite: overrides?.imageWhite ?? currentImageWhite,
-            imageBlack: overrides?.imageBlack ?? currentImageBlack,
-            moves: overrides?.moves ?? currentMoves,
-            variables: overrides?.variables ?? currentVariables,
-            updatedAt: new Date()
-        };
-
-        // 2. Create the full project update
-        const success = await saveProject({
-            customPieces: project.customPieces.map(p =>
-                (p.id === selectedPieceId || p.name === selectedPieceId) ? updatedPiece : p
-            )
+        // Built from the project as it is when the save runs, so it does not overwrite pieces
+        // that were changed in the meantime (for example by the AI assistant).
+        const success = await saveProject(current => {
+            const { pieces, patched } = patchPieceInList(current.customPieces || [], targetId, () => ({
+                name: overrides?.name ?? currentName,
+                pixelsWhite: overrides?.pixelsWhite ?? currentPixelsWhite,
+                pixelsBlack: overrides?.pixelsBlack ?? currentPixelsBlack,
+                imageWhite: overrides?.imageWhite ?? currentImageWhite,
+                imageBlack: overrides?.imageBlack ?? currentImageBlack,
+                moves: overrides?.moves ?? currentMoves,
+                variables: overrides?.variables ?? currentVariables,
+            }));
+            found = !!patched;
+            return { customPieces: pieces };
         });
+        if (!found) return;
 
         if (success && !silent) {
             setSaveStatus('success');
@@ -197,24 +235,37 @@ export default function PageClient({ projectId }: PageClientProps) {
         return () => clearTimeout(timer);
     }, [currentName, currentVariables, project, selectedPieceId]);
 
-    const handleDeletePiece = async (pieceId: string) => {
-        if (!project || !confirm(t('deleteConfirm'))) return;
-
-        const updatedPieces = project.customPieces.filter((p: CustomPiece) => p.id !== pieceId && p.name !== pieceId);
-
-        const success = await saveProject({
-            customPieces: updatedPieces
+    // Removes the piece and every copy of it on the board (and the saved board data).
+    const removePiece = async (pieceId: string): Promise<boolean> => {
+        const out: { removed: CustomPiece | null; remaining: CustomPiece[] } = { removed: null, remaining: [] };
+        const success = await saveProject(current => {
+            const target = (current.customPieces || []).find(p => p.id === pieceId || p.name === pieceId) || null;
+            const remaining = (current.customPieces || []).filter(p => p !== target);
+            out.removed = target;
+            out.remaining = remaining;
+            return {
+                customPieces: remaining,
+                ...(target ? { placedPieces: removePlacedCopies(current.placedPieces, target, remaining) } : {}),
+            };
         });
 
-        if (success) {
-            if (selectedPieceId === pieceId) {
-                if (updatedPieces.length > 0) {
-                    selectPiece(updatedPieces[0].id || updatedPieces[0].name, updatedPieces);
+        if (success && out.removed) {
+            const removedId = out.removed.id || out.removed.name;
+            if (selectedPieceIdRef.current === removedId || selectedPieceIdRef.current === pieceId) {
+                if (out.remaining.length > 0) {
+                    selectPiece(out.remaining[0].id || out.remaining[0].name, out.remaining);
                 } else {
+                    selectedPieceIdRef.current = null;
                     setSelectedPieceId(null);
                 }
             }
         }
+        return success;
+    };
+
+    const handleDeletePiece = async (pieceId: string) => {
+        if (!project || !confirm(t('deleteConfirm'))) return;
+        await removePiece(pieceId);
     };
 
     const addToHistory = useCallback((newPixels: string[][]) => {
@@ -263,14 +314,28 @@ export default function PageClient({ projectId }: PageClientProps) {
         return () => window.removeEventListener('keydown', handleKeyDown);
     }, [undo, redo]);
 
+    // Uploaded pictures are scaled down (a piece is shown at a few dozen pixels) so that the
+    // project stays small enough to save, also for guests with the browser's storage limit.
     const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-        const file = e.target.files?.[0];
+        const input = e.target;
+        const file = input.files?.[0];
         if (!file) return;
 
-        const reader = new FileReader();
-        reader.onload = async (event) => {
-            const dataUrl = event.target?.result as string;
-            if (!dataUrl) return;
+        try {
+            if (!file.type.startsWith('image/')) {
+                toast.error(t('imageInvalid'));
+                return;
+            }
+            if (file.size > MAX_UPLOAD_BYTES) {
+                toast.error(t('imageTooLarge'));
+                return;
+            }
+
+            const dataUrl = await downscaleImage(file);
+            if (!dataUrl) {
+                toast.error(t('imageTooLarge'));
+                return;
+            }
 
             if (editingColor === 'white') {
                 setCurrentImageWhite(dataUrl);
@@ -279,170 +344,199 @@ export default function PageClient({ projectId }: PageClientProps) {
                 setCurrentImageBlack(dataUrl);
                 handleSavePiece({ imageBlack: dataUrl });
             }
-        };
-        reader.readAsDataURL(file);
+        } catch {
+            toast.error(t('imageInvalid'));
+        } finally {
+            input.value = ''; // so the same file can be picked again
+        }
     };
 
     // ─── AI Tool Registration ───
+    const addToHistoryRef = useRef(addToHistory);
+    addToHistoryRef.current = addToHistory;
+
     const pieceToolHandlers = useMemo(() => {
-        // Helper: draw shapes on pixel grid
-        const getPixels = (pieceId: string, variant: 'white' | 'black'): string[][] | null => {
-            if (selectedPieceId === pieceId) {
-                return variant === 'white' ? [...currentPixelsWhite.map(r => [...r])] : [...currentPixelsBlack.map(r => [...r])];
+        const blankPixels = () => Array(64).fill(null).map(() => Array(64).fill('transparent'));
+
+        // Changes one piece, found by its id, on top of the newest project. It does not matter
+        // which piece is open in the editor, or whether the piece was only just created.
+        const editPiece = async (
+            pieceId: string | undefined,
+            patch: (piece: CustomPiece) => Partial<CustomPiece>
+        ): Promise<{ piece: CustomPiece } | { error: string }> => {
+            const id = pieceId || selectedPieceIdRef.current;
+            if (!id) return { error: 'Piece not found' };
+            const out: { piece: CustomPiece | null } = { piece: null };
+            const ok = await saveProject(current => {
+                const res = patchPieceInList(current.customPieces || [], id, patch);
+                out.piece = res.patched;
+                return { customPieces: res.pieces };
+            });
+            if (!out.piece) return { error: 'Piece not found' };
+            if (!ok) return { error: 'Could not save the piece' };
+
+            // When it is the piece on screen, show the change there too.
+            const patched = out.piece as CustomPiece;
+            const open = selectedPieceIdRef.current;
+            if (open && (open === patched.id || open === patched.name)) {
+                setCurrentPixelsWhite(patched.pixelsWhite);
+                setCurrentPixelsBlack(patched.pixelsBlack);
+                setCurrentMoves(patched.moves || []);
             }
-            const piece = project?.customPieces?.find(p => p.id === pieceId);
-            if (!piece) return null;
-            const src = variant === 'white' ? piece.pixelsWhite : piece.pixelsBlack;
-            return src.map(r => [...r]);
+            return { piece: patched };
         };
 
-        const applyPixels = (pieceId: string, variant: 'white' | 'black', pixels: string[][]) => {
-            if (selectedPieceId === pieceId) {
-                if (variant === 'white') { setCurrentPixelsWhite(pixels); }
-                else { setCurrentPixelsBlack(pixels); }
-                addToHistory(pixels);
-                handleSavePiece(variant === 'white' ? { pixelsWhite: pixels } : { pixelsBlack: pixels }, true);
+        // Edits the pixels of one color variant. `mutate` gets a copy and may return extra data
+        // for the tool result.
+        const editPixels = async (
+            args: Record<string, any>,
+            mutate: (pixels: string[][]) => Record<string, any> | void
+        ): Promise<string> => {
+            const variant = args.variant;
+            if (variant !== 'white' && variant !== 'black') return JSON.stringify({ error: 'variant must be white or black' });
+            let extra: Record<string, any> | undefined = undefined;
+            const res = await editPiece(args.pieceId, piece => {
+                const src = (variant === 'white' ? piece.pixelsWhite : piece.pixelsBlack) || blankPixels();
+                const pixels = src.map(r => [...r]);
+                extra = mutate(pixels) || undefined;
+                return variant === 'white' ? { pixelsWhite: pixels } : { pixelsBlack: pixels };
+            });
+            if ('error' in res) return JSON.stringify({ error: res.error });
+            if (variant === editingColorRef.current) {
+                addToHistoryRef.current(variant === 'white' ? res.piece.pixelsWhite : res.piece.pixelsBlack);
             }
+            return JSON.stringify({ success: true, ...((extra as Record<string, any> | undefined) || {}) });
+        };
+
+        const editMoves = async (args: Record<string, any>, change: (moves: any[]) => any[], extra: Record<string, any> = {}) => {
+            const res = await editPiece(args.pieceId, piece => ({ moves: change(piece.moves || []) }));
+            if ('error' in res) return JSON.stringify({ error: res.error });
+            return JSON.stringify({ success: true, ...extra });
         };
 
         return {
             create_piece: async (args: Record<string, any>) => {
-                if (!project || !user) return JSON.stringify({ error: 'Not authenticated' });
-                const newPiece: any = {
+                if (!project) return JSON.stringify({ error: 'No project' });
+                const newPiece: CustomPiece = {
                     id: crypto.randomUUID(),
-                    projectId, userId: user.uid, name: args.name,
-                    pixelsWhite: Array(64).fill(null).map(() => Array(64).fill('transparent')),
-                    pixelsBlack: Array(64).fill(null).map(() => Array(64).fill('transparent')),
+                    projectId, userId: user?.uid || 'guest', name: args.name,
+                    pixelsWhite: blankPixels(),
+                    pixelsBlack: blankPixels(),
                     moves: [], createdAt: new Date(), updatedAt: new Date(), setId: ''
                 };
-                await saveProject({ customPieces: [...(project.customPieces || []), newPiece] });
-                selectPiece(newPiece.id, [...(project.customPieces || []), newPiece]);
+                const out: { pieces: CustomPiece[] } = { pieces: [] };
+                const ok = await saveProject(current => {
+                    out.pieces = [...(current.customPieces || []), newPiece];
+                    return { customPieces: out.pieces };
+                });
+                if (!ok) return JSON.stringify({ error: 'Could not save the piece' });
+                selectPiece(newPiece.id!, out.pieces);
                 return JSON.stringify({ success: true, pieceId: newPiece.id });
             },
             delete_piece: async (args: Record<string, any>) => {
                 if (!project) return JSON.stringify({ error: 'No project' });
-                const updated = project.customPieces.filter(p => p.id !== args.pieceId);
-                await saveProject({ customPieces: updated });
-                if (selectedPieceId === args.pieceId && updated.length > 0) {
-                    selectPiece(updated[0].id || updated[0].name, updated);
-                }
-                return JSON.stringify({ success: true });
+                const ok = await removePiece(args.pieceId);
+                return JSON.stringify(ok ? { success: true } : { error: 'Could not delete the piece' });
             },
             rename_piece: async (args: Record<string, any>) => {
                 if (!project) return JSON.stringify({ error: 'No project' });
-                if (selectedPieceId === args.pieceId) setCurrentName(args.name);
-                const updated = project.customPieces.map(p =>
-                    p.id === args.pieceId ? { ...p, name: args.name, updatedAt: new Date() } : p
-                );
-                await saveProject({ customPieces: updated });
-                return JSON.stringify({ success: true });
+                if (selectedPieceIdRef.current === args.pieceId) setCurrentName(args.name);
+                const res = await editPiece(args.pieceId, () => ({ name: args.name }));
+                return JSON.stringify('error' in res ? { error: res.error } : { success: true });
             },
             set_pixels: async (args: Record<string, any>) => {
-                const pixels = getPixels(args.pieceId, args.variant);
-                if (!pixels) return JSON.stringify({ error: 'Piece not found' });
-                for (const p of args.pixels) {
-                    if (p.x >= 0 && p.x < 64 && p.y >= 0 && p.y < 64) {
-                        pixels[p.y][p.x] = p.color;
+                return editPixels(args, pixels => {
+                    for (const p of args.pixels || []) {
+                        if (p.x >= 0 && p.x < 64 && p.y >= 0 && p.y < 64) {
+                            pixels[p.y][p.x] = p.color;
+                        }
                     }
-                }
-                applyPixels(args.pieceId, args.variant, pixels);
-                return JSON.stringify({ success: true, pixelsSet: args.pixels.length });
+                    return { pixelsSet: (args.pixels || []).length };
+                });
             },
             draw_rectangle: async (args: Record<string, any>) => {
-                const pixels = getPixels(args.pieceId, args.variant);
-                if (!pixels) return JSON.stringify({ error: 'Piece not found' });
                 const { x1, y1, x2, y2, color, filled } = args;
-                for (let y = Math.max(0, y1); y <= Math.min(63, y2); y++) {
-                    for (let x = Math.max(0, x1); x <= Math.min(63, x2); x++) {
-                        if (filled || x === x1 || x === x2 || y === y1 || y === y2) {
-                            pixels[y][x] = color;
+                return editPixels(args, pixels => {
+                    for (let y = Math.max(0, y1); y <= Math.min(63, y2); y++) {
+                        for (let x = Math.max(0, x1); x <= Math.min(63, x2); x++) {
+                            if (filled || x === x1 || x === x2 || y === y1 || y === y2) {
+                                pixels[y][x] = color;
+                            }
                         }
                     }
-                }
-                applyPixels(args.pieceId, args.variant, pixels);
-                return JSON.stringify({ success: true });
+                });
             },
             draw_circle: async (args: Record<string, any>) => {
-                const pixels = getPixels(args.pieceId, args.variant);
-                if (!pixels) return JSON.stringify({ error: 'Piece not found' });
                 const { centerX, centerY, radius, color, filled } = args;
-                for (let y = 0; y < 64; y++) {
-                    for (let x = 0; x < 64; x++) {
-                        const dist = Math.sqrt((x - centerX) ** 2 + (y - centerY) ** 2);
-                        if (filled ? dist <= radius : Math.abs(dist - radius) < 0.8) {
-                            pixels[y][x] = color;
+                return editPixels(args, pixels => {
+                    for (let y = 0; y < 64; y++) {
+                        for (let x = 0; x < 64; x++) {
+                            const dist = Math.sqrt((x - centerX) ** 2 + (y - centerY) ** 2);
+                            if (filled ? dist <= radius : Math.abs(dist - radius) < 0.8) {
+                                pixels[y][x] = color;
+                            }
                         }
                     }
-                }
-                applyPixels(args.pieceId, args.variant, pixels);
-                return JSON.stringify({ success: true });
+                });
             },
             draw_line: async (args: Record<string, any>) => {
-                const pixels = getPixels(args.pieceId, args.variant);
-                if (!pixels) return JSON.stringify({ error: 'Piece not found' });
                 const { x1, y1, x2, y2, color, thickness } = args;
-                const dx = x2 - x1, dy = y2 - y1;
-                const steps = Math.max(Math.abs(dx), Math.abs(dy));
-                for (let i = 0; i <= steps; i++) {
-                    const t = steps === 0 ? 0 : i / steps;
-                    const cx = Math.round(x1 + dx * t);
-                    const cy = Math.round(y1 + dy * t);
-                    const half = Math.floor((thickness || 1) / 2);
-                    for (let oy = -half; oy <= half; oy++) {
-                        for (let ox = -half; ox <= half; ox++) {
-                            const px = cx + ox, py = cy + oy;
-                            if (px >= 0 && px < 64 && py >= 0 && py < 64) pixels[py][px] = color;
+                return editPixels(args, pixels => {
+                    const dx = x2 - x1, dy = y2 - y1;
+                    const steps = Math.max(Math.abs(dx), Math.abs(dy));
+                    for (let i = 0; i <= steps; i++) {
+                        const t = steps === 0 ? 0 : i / steps;
+                        const cx = Math.round(x1 + dx * t);
+                        const cy = Math.round(y1 + dy * t);
+                        const half = Math.floor((thickness || 1) / 2);
+                        for (let oy = -half; oy <= half; oy++) {
+                            for (let ox = -half; ox <= half; ox++) {
+                                const px = cx + ox, py = cy + oy;
+                                if (px >= 0 && px < 64 && py >= 0 && py < 64) pixels[py][px] = color;
+                            }
                         }
                     }
-                }
-                applyPixels(args.pieceId, args.variant, pixels);
-                return JSON.stringify({ success: true });
+                });
             },
             fill_region: async (args: Record<string, any>) => {
-                const pixels = getPixels(args.pieceId, args.variant);
-                if (!pixels) return JSON.stringify({ error: 'Piece not found' });
                 const { x, y, color } = args;
-                if (x < 0 || x >= 64 || y < 0 || y >= 64) return JSON.stringify({ error: 'Out of bounds' });
-                const target = pixels[y][x];
-                if (target === color) return JSON.stringify({ success: true, note: 'Already that color' });
-                const stack: [number, number][] = [[x, y]];
-                const visited = new Set<string>();
-                while (stack.length > 0) {
-                    const [cx, cy] = stack.pop()!;
-                    const key = `${cx},${cy}`;
-                    if (visited.has(key)) continue;
-                    if (cx < 0 || cx >= 64 || cy < 0 || cy >= 64) continue;
-                    if (pixels[cy][cx] !== target) continue;
-                    visited.add(key);
-                    pixels[cy][cx] = color;
-                    stack.push([cx + 1, cy], [cx - 1, cy], [cx, cy + 1], [cx, cy - 1]);
-                }
-                applyPixels(args.pieceId, args.variant, pixels);
-                return JSON.stringify({ success: true, filled: visited.size });
+                if (!(x >= 0 && x < 64 && y >= 0 && y < 64)) return JSON.stringify({ error: 'Out of bounds' });
+                return editPixels(args, pixels => {
+                    const target = pixels[y][x];
+                    if (target === color) return { note: 'Already that color' };
+                    const stack: [number, number][] = [[x, y]];
+                    const visited = new Set<string>();
+                    while (stack.length > 0) {
+                        const [cx, cy] = stack.pop()!;
+                        const key = `${cx},${cy}`;
+                        if (visited.has(key)) continue;
+                        if (cx < 0 || cx >= 64 || cy < 0 || cy >= 64) continue;
+                        if (pixels[cy][cx] !== target) continue;
+                        visited.add(key);
+                        pixels[cy][cx] = color;
+                        stack.push([cx + 1, cy], [cx - 1, cy], [cx, cy + 1], [cx, cy - 1]);
+                    }
+                    return { filled: visited.size };
+                });
             },
             clear_canvas: async (args: Record<string, any>) => {
-                const pixels = Array(64).fill(null).map(() => Array(64).fill('transparent'));
-                applyPixels(args.pieceId, args.variant, pixels);
-                return JSON.stringify({ success: true });
+                return editPixels(args, pixels => {
+                    for (const row of pixels) row.fill('transparent');
+                });
             },
             invert_piece_colors: async (args: Record<string, any>) => {
-                const src = args.source === 'white' ? currentPixelsWhite : currentPixelsBlack;
-                const inverted = src.map(row => row.map(pixel => invertLightness(pixel)));
-                if (args.source === 'white') {
-                    setCurrentPixelsBlack(inverted);
-                    handleSavePiece({ pixelsBlack: inverted }, true);
-                } else {
-                    setCurrentPixelsWhite(inverted);
-                    handleSavePiece({ pixelsWhite: inverted }, true);
-                }
-                return JSON.stringify({ success: true });
+                if (args.source !== 'white' && args.source !== 'black') return JSON.stringify({ error: 'source must be white or black' });
+                const res = await editPiece(args.pieceId, piece => {
+                    const src = (args.source === 'white' ? piece.pixelsWhite : piece.pixelsBlack) || blankPixels();
+                    const inverted = src.map(row => row.map(pixel => invertLightness(pixel)));
+                    return args.source === 'white' ? { pixelsBlack: inverted } : { pixelsWhite: inverted };
+                });
+                return JSON.stringify('error' in res ? { error: res.error } : { success: true });
             },
             load_movement_preset: async (args: Record<string, any>) => {
                 const rules = getPresetRules(args.preset);
                 if (rules.length === 0) return JSON.stringify({ error: `Unknown preset: ${args.preset}` });
-                setCurrentMoves(rules);
-                handleSavePiece({ moves: rules }, true);
-                return JSON.stringify({ success: true, rulesCount: rules.length });
+                return editMoves(args, () => rules, { rulesCount: rules.length });
             },
             add_movement_rule: async (args: Record<string, any>) => {
                 const ruleId = uuidv4();
@@ -452,19 +546,13 @@ export default function PageClient({ projectId }: PageClientProps) {
                     result: args.result || 'allow',
                     type: args.type || 'jump'
                 };
-                const updated = [...currentMoves, newRule];
-                setCurrentMoves(updated);
-                handleSavePiece({ moves: updated }, true);
-                return JSON.stringify({ success: true, ruleId });
+                return editMoves(args, moves => [...moves, newRule], { ruleId });
             },
             remove_movement_rule: async (args: Record<string, any>) => {
-                const updated = currentMoves.filter((r: any) => r.id !== args.ruleId);
-                setCurrentMoves(updated);
-                handleSavePiece({ moves: updated }, true);
-                return JSON.stringify({ success: true });
+                return editMoves(args, moves => moves.filter((r: any) => r.id !== args.ruleId));
             },
             update_movement_rule: async (args: Record<string, any>) => {
-                const updated = currentMoves.map((r: any) => {
+                return editMoves(args, moves => moves.map((r: any) => {
                     if (r.id !== args.ruleId) return r;
                     return {
                         ...r,
@@ -472,18 +560,13 @@ export default function PageClient({ projectId }: PageClientProps) {
                         ...(args.result ? { result: args.result } : {}),
                         ...(args.type ? { type: args.type } : {})
                     };
-                });
-                setCurrentMoves(updated);
-                handleSavePiece({ moves: updated }, true);
-                return JSON.stringify({ success: true });
+                }));
             },
-            clear_movement_rules: async () => {
-                setCurrentMoves([]);
-                handleSavePiece({ moves: [] }, true);
-                return JSON.stringify({ success: true });
+            clear_movement_rules: async (args: Record<string, any>) => {
+                return editMoves(args, () => []);
             },
         };
-    }, [project, user, selectedPieceId, currentPixelsWhite, currentPixelsBlack, currentMoves, editingColor, saveProject, selectPiece, addToHistory, handleSavePiece, projectId]);
+    }, [project, user, saveProject, selectPiece, projectId, removePiece]);
 
     useAIToolRegistration(pieceToolHandlers);
 

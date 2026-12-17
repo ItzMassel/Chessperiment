@@ -14,7 +14,9 @@ export async function GET(request: NextRequest) {
         }
 
         const { searchParams } = new URL(request.url)
-        const limit = parseInt(searchParams.get("limit") || "10")
+        // Integer between 1 and 100; anything else (text, negative, huge) falls back to / is clamped to that range.
+        const parsed = Number.parseInt(searchParams.get("limit") ?? "", 10)
+        const limit = Number.isNaN(parsed) ? 10 : Math.min(Math.max(parsed, 1), 100)
 
         const history = await getUserGameHistory(session.user.id, limit)
 

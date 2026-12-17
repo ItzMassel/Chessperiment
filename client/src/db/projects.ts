@@ -2,6 +2,8 @@ import { eq, and, desc, sql } from 'drizzle-orm';
 import { db } from './index';
 import { projects } from './schema';
 import type { Project } from '@/types/Project';
+import { detachMarketplaceSource } from './marketplace';
+import { snapshotDocument } from '@/lib/marketplace-snapshot';
 
 function rowToProject(row: any): Project {
   return {
@@ -101,7 +103,13 @@ export async function deleteProject(projectId: string, userId: string): Promise<
     .where(and(eq(projects.id, projectId), eq(projects.userId, userId)))
     .limit(1);
   if (!row) throw new Error('Project not found or unauthorized');
-  await db.delete(projects).where(eq(projects.id, projectId));
+
+  // Published items must survive their source project: keep them on their own snapshot.
+  const full = await getProject(projectId, userId);
+  await db.transaction(async (tx) => {
+    await detachMarketplaceSource('project', projectId, full ? snapshotDocument(full) : null, tx);
+    await tx.delete(projects).where(and(eq(projects.id, projectId), eq(projects.userId, userId)));
+  });
 }
 
 export async function toggleProjectStar(projectId: string, userId: string): Promise<boolean> {

@@ -88,7 +88,7 @@ export default function AIAssistantPanel() {
       {/* Toggle button — fixed left side */}
       <button
         onClick={togglePanel}
-        className={`fixed left-4 top-1/2 -translate-y-1/2 z-50 w-11 h-11 rounded-full flex items-center justify-center shadow-lg transition-all duration-300 ${isOpen
+        className={`fixed left-4 ${currentPage === 'play' ? 'bottom-4 lg:bottom-auto lg:top-1/2 lg:-translate-y-1/2' : 'top-1/2 -translate-y-1/2'} z-50 w-11 h-11 rounded-full flex items-center justify-center shadow-lg transition-all duration-300 ${isOpen
             ? 'bg-white/10 text-white/60 hover:bg-white/20 scale-90'
             : 'bg-linear-to-br from-purple-500 to-indigo-600 text-white hover:scale-110 hover:shadow-purple-500/30 hover:shadow-xl'
           }`}

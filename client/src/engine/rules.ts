@@ -1,6 +1,6 @@
 import { Square } from './types';
 import { BoardClass as Board } from './board';
-import { King, Pawn, CustomPiece } from './piece';
+import { CustomPiece } from './piece';
 import { toCoords, toSquare } from './utils';
 import { EffectExecutor } from './effects';
 
@@ -35,69 +35,19 @@ export class ValidatorClass {
     }
 
     private _isEnPassant(from: Square, to: Square): boolean {
-        const piece = this.board.getPiece(from);
-        if (!piece || piece.type !== 'pawn') {
-            return false;
-        }
-
-        const fromCoords = toCoords(from);
-        const toCoordsCoords = toCoords(to);
-        const diffX = Math.abs(fromCoords[0] - toCoordsCoords[0]);
-        const diffY = toCoordsCoords[1] - fromCoords[1];
-        const direction = piece.color === 'white' ? 1 : -1;
-
-        if (diffX === 1 && diffY === direction) {
-            const capturedPawnSquare = toSquare([toCoordsCoords[0], toCoordsCoords[1] - direction], this.board.gridType === 'square');
-            const capturedPawn = this.board.getPiece(capturedPawnSquare);
-
-            if (capturedPawn instanceof Pawn && capturedPawn.color !== piece.color) {
-                const history = this.board.getHistory();
-                const lastMove = history[history.length - 1];
-                if (
-                    lastMove &&
-                    lastMove.pieceId === capturedPawn.id &&
-                    lastMove.to === capturedPawnSquare &&
-                    Math.abs(toCoords(lastMove.from)[1] - toCoords(lastMove.to)[1]) === 2
-                ) {
-                    return true;
-                }
-            }
-        }
-        return false;
+        return this.board.getEnPassantVictim(from, to) !== null;
     }
 
     private _isCastling(from: Square, to: Square): boolean {
         const piece = this.board.getPiece(from);
-        if (!piece || piece.type !== 'king' || piece.hasMoved) {
+        if (!piece || !this.board.findCastlingRook(piece, from, to)) {
             return false;
         }
 
         const fromCoords = toCoords(from);
-        const toCoordsCoords = toCoords(to);
-        const diffX = toCoordsCoords[0] - fromCoords[0];
-
-        if (Math.abs(diffX) !== 2 || fromCoords[1] !== toCoordsCoords[1]) {
-            return false;
-        }
-
-        const rank = fromCoords[1];
-        const rookFile = diffX > 0 ? 7 : 0;
-        const rookSquare = toSquare([rookFile, rank], this.board.gridType === 'square');
-        const rook = this.board.getPiece(rookSquare);
-
-        if (!rook || rook.hasMoved) {
-            return false;
-        }
-
-        const direction = diffX > 0 ? 1 : -1;
-        for (let i = 1; i < Math.abs(diffX); i++) {
-            const square = toSquare([fromCoords[0] + i * direction, rank], this.board.gridType === 'square');
-            if (this.board.getPiece(square) !== null) {
-                return false;
-            }
-        }
-
+        const diffX = toCoords(to)[0] - fromCoords[0];
         const attackerColor = piece.color === 'white' ? 'black' : 'white';
+        // The king may not castle out of, through or into check
         if (this.isSquareAttacked(from, attackerColor, this.board)) {
             return false;
         }
