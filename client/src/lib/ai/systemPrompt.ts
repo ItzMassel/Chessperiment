@@ -38,11 +38,11 @@ This is a Scratch-like visual block editor. Blocks chain together: Trigger → E
 - onVar(varName, op, value) - fires when a custom variable meets a condition
 
 **Effects (blue):**
-- cooldown(duration, unit: seconds | half-moves | full-moves)
+- cooldown(duration, unit: full-moves | half-moves) - the piece cannot move for that many of its side's turns (2 half-moves = 1 turn)
 - transformation(target: piece type or custom piece name to become)
 - clone(piece: 'This piece' or a piece type, where: 'Where it came from' | 'Offset', right, forward: only for Offset, side: 'Same side' | 'Opponent') adds a new piece if the square is free
 - modVar(varName, op: += | -= | =, value)
-- prevent - prevents the current action
+- prevent(action: Jump Back | Nearest Square | Share Square) - prevents the current action: Jump Back denies the move, Nearest Square lands a capturing piece on the nearest free square, Share Square lets attacker and defender share the square (the last two only for captures)
 
 **Terminals (purple):**
 - kill(target: Selected Piece | Attacker)

@@ -81,9 +81,11 @@ const rookPreset: PresetMoveRule[] = [
 // ─── BISHOP ──────────────────────────────────────────
 // Slides diagonally — in the current system, we express this as
 // matching specific distances since |ΔX|===|ΔY| requires cross-variable comparison
-// which the editor doesn't support. We'll approximate for up to 8 squares.
-const bishopPreset: PresetMoveRule[] = Array.from({ length: 7 }, (_, i) => {
-    const dist = i + 1; // 1..7
+// which the editor doesn't support. So there is one rule per distance, up to the longest
+// diagonal of the biggest board the editor makes (32 x 32).
+export const MAX_BOARD_SIZE = 32;
+const bishopPreset: PresetMoveRule[] = Array.from({ length: MAX_BOARD_SIZE - 1 }, (_, i) => {
+    const dist = i + 1; // 1..31
     return rule(
         [cond('absDiffX', '===', dist), cond('absDiffY', '===', dist)],
         'allow',

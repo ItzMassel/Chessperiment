@@ -2,7 +2,7 @@ import { Square, MoveRule } from './types';
 import { toCoords, toSquare } from './utils';
 import type { BoardClass } from './board';
 import { LogicRunner } from './logic/LogicRunner';
-import { getLegalMoves, expandMoves, isNotationMove, BLOCKED, type Board as VectorBoard, type Move as VectorMove } from './vectorNotation';
+import { getLegalMoves, expandMoves, isNotationMove, BLOCKED, type Amount, type Board as VectorBoard, type Move as VectorMove } from './vectorNotation';
 export abstract class Piece {
     id: string;
     type: string;
@@ -193,23 +193,49 @@ export class CustomPiece extends Piece {
         return this.splitLegacy;
     }
 
-    /** Convert the board into the Cell[][] grid (rows of colors / null / BLOCKED) that getLegalMoves expects. */
-    private toVectorBoard(board: BoardClass): VectorBoard {
-        return Array.from({ length: board.height }, (_, y) =>
-            Array.from({ length: board.width }, (_, x) => {
-                const square = toSquare([x, y], board.gridType === 'square');
-                if (!board.isActive(square)) return BLOCKED;
+    /**
+     * Convert the board into the Cell[][] grid (rows of colors / null / BLOCKED) that getLegalMoves expects.
+     * `originX` / `originY` is the board coordinate of the grid's first cell: a hex board's axial
+     * coordinates can be negative, so its grid starts at the smallest q and r.
+     */
+    private toVectorBoard(board: BoardClass, originX = 0, originY = 0, width = board.width, height = board.height): VectorBoard {
+        return Array.from({ length: height }, (_, y) =>
+            Array.from({ length: width }, (_, x) => {
+                const square = toSquare([x + originX, y + originY], board.gridType === 'square');
+                if (!board.isOnBoard(square) || !board.isActive(square)) return BLOCKED;
                 return board.getPiece(square)?.color ?? null;
             }),
         );
     }
 
+    /** `amount` seen from the other side of the y axis. */
+    private static flipAmount(amount: Amount): Amount {
+        if (typeof amount === 'number') return -amount + 0;
+        return { base: -amount.base + 0, variable: amount.variable, sign: amount.sign === -1 ? undefined : -1 };
+    }
+
     private isValidVectorMove(from: Square, to: Square, board: BoardClass): boolean {
-        // The vector notation walks a square grid; hex boards are not supported by it yet.
-        if (this.vectorMoves.length === 0 || board.gridType !== 'square') return false;
+        if (this.vectorMoves.length === 0) return false;
 
         const [fromX, fromY] = toCoords(from);
         const [toX, toY] = toCoords(to);
+
+        if (board.gridType === 'hex') {
+            // On a hex board a vector (x, y) steps x in q and y "forward" in r, and white's
+            // forward is towards smaller r, so the moves are mirrored along y for the lookup.
+            let minQ = Infinity, minR = Infinity, maxQ = -Infinity, maxR = -Infinity;
+            for (const square in board.getSquares()) {
+                const [q, r] = toCoords(square);
+                minQ = Math.min(minQ, q); maxQ = Math.max(maxQ, q);
+                minR = Math.min(minR, r); maxR = Math.max(maxR, r);
+            }
+            if (minQ > maxQ) return false;
+            const mirrored = this.vectorMoves.map(m => ({ ...m, y: CustomPiece.flipAmount(m.y) }));
+            const grid = this.toVectorBoard(board, minQ, minR, maxQ - minQ + 1, maxR - minR + 1);
+            return getLegalMoves(grid, { x: fromX - minQ, y: fromY - minR }, this.color, mirrored, this.variables)
+                .some(square => square.x === toX - minQ && square.y === toY - minR);
+        }
+
         return getLegalMoves(this.toVectorBoard(board), { x: fromX, y: fromY }, this.color, this.vectorMoves, this.variables)
             .some(square => square.x === toX && square.y === toY);
     }
@@ -370,8 +396,13 @@ export class CustomPiece extends Piece {
     }
 
     canAttack(target: Square, board: BoardClass): boolean {
-        // For now, custom pieces attack using their normal move rules
-        // In the future, we might add separate attack rules
+        // A piece with only logic is a standard piece underneath: it attacks like one, which for
+        // a pawn includes the empty squares diagonally ahead (a pawn can't move there)
+        if (this.rules.length === 0) {
+            const standardPiece = Piece.createStandard(this.id, this.type, this.color, this.position);
+            if (standardPiece) return standardPiece.canAttack(target, board);
+        }
+        // Otherwise custom pieces attack using their normal move rules
         return this.isValidMove(this.position, target, board);
     }
 
@@ -539,7 +570,7 @@ export class Bishop extends Piece {
             if (!(dq === dr || dq === -2 * dr || 2 * dq === -dr)) return false;
             const destinationPiece = board.getPiece(to);
             if (destinationPiece !== null && destinationPiece.color === this.color) return false;
-            const dist = Math.abs(dq === dr ? dq : (dq === -2*dr ? dr : dq/2));
+            const dist = Math.abs(dq === dr ? dq : (dq === -2*dr ? dr : dq));
             const sqDir = { q: dq / dist, r: dr / dist };
             for (let i = 1; i < dist; i++) {
                 const sq = `${fq + i * sqDir.q},${fr + i * sqDir.r}` as Square;
@@ -667,7 +698,7 @@ export class Queen extends Piece {
                 dist = Math.max(Math.abs(dq), Math.abs(dr), Math.abs(-dq - dr));
                 sqDir = { q: dq / dist, r: dr / dist };
             } else {
-                dist = Math.abs(dq === dr ? dq : (dq === -2*dr ? dr : dq/2));
+                dist = Math.abs(dq === dr ? dq : (dq === -2*dr ? dr : dq));
                 sqDir = { q: dq / dist, r: dr / dist };
             }
 
