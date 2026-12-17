@@ -2,17 +2,39 @@
 
 import 'server-only';
 import bcrypt from 'bcryptjs';
+import { headers } from 'next/headers';
+import { isValidEmail, rateLimit, validatePassword } from '@/lib/rate-limit';
 import { getUserByEmail, createUserWithPassword, setUserPasswordHash, createPasswordResetToken, consumePasswordResetToken, getUserById } from '@/db/users';
 
 type ActionResult = { success: true } | { success: false; error: string };
 
+const RATE_WINDOW_MS = 60 * 60 * 1000;
+const MAX_NAME_LENGTH = 100;
+
+async function getClientIp(): Promise<string> {
+    try {
+        const h = await headers();
+        return h.get('x-forwarded-for')?.split(',')[0]?.trim() || h.get('x-real-ip') || 'unknown';
+    } catch {
+        return 'unknown';
+    }
+}
+
 export async function signUpAction(email: string, password: string, displayName?: string): Promise<ActionResult> {
-    const normalizedEmail = email.trim().toLowerCase();
-    if (!normalizedEmail || !password) {
+    const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    if (!normalizedEmail || !password || typeof password !== 'string') {
         return { success: false, error: 'Email and password are required' };
     }
-    if (password.length < 6) {
-        return { success: false, error: 'Password must be at least 6 characters' };
+    if (!isValidEmail(normalizedEmail)) {
+        return { success: false, error: 'Please enter a valid email address' };
+    }
+    const passwordError = validatePassword(password);
+    if (passwordError) {
+        return { success: false, error: passwordError };
+    }
+    const ip = await getClientIp();
+    if (!rateLimit(`signup:ip:${ip}`, 10, RATE_WINDOW_MS) || !rateLimit(`signup:email:${normalizedEmail}`, 5, RATE_WINDOW_MS)) {
+        return { success: false, error: 'Too many attempts. Please try again later.' };
     }
 
     try {
@@ -21,7 +43,7 @@ export async function signUpAction(email: string, password: string, displayName?
             return { success: false, error: 'Email already in use' };
         }
         const passwordHash = await bcrypt.hash(password, 10);
-        await createUserWithPassword(normalizedEmail, passwordHash, displayName?.trim() || null);
+        await createUserWithPassword(normalizedEmail, passwordHash, displayName?.trim().slice(0, MAX_NAME_LENGTH) || null);
         return { success: true };
     } catch (error) {
         console.error('signUpAction error:', error);
@@ -30,7 +52,13 @@ export async function signUpAction(email: string, password: string, displayName?
 }
 
 export async function requestPasswordResetAction(email: string): Promise<ActionResult> {
-    const normalizedEmail = email.trim().toLowerCase();
+    const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    // Same response as for unknown accounts so none of these checks reveal anything.
+    if (!isValidEmail(normalizedEmail)) return { success: true };
+    const ip = await getClientIp();
+    if (!rateLimit(`reset:ip:${ip}`, 10, RATE_WINDOW_MS) || !rateLimit(`reset:email:${normalizedEmail}`, 3, RATE_WINDOW_MS)) {
+        return { success: true };
+    }
     try {
         const user = await getUserByEmail(normalizedEmail);
         // Always return success regardless of whether the account exists, so this
@@ -65,8 +93,16 @@ export async function requestPasswordResetAction(email: string): Promise<ActionR
 }
 
 export async function resetPasswordAction(token: string, newPassword: string): Promise<ActionResult> {
-    if (!newPassword || newPassword.length < 6) {
-        return { success: false, error: 'Password must be at least 6 characters' };
+    const passwordError = typeof newPassword === 'string' ? validatePassword(newPassword) : 'Password is required';
+    if (passwordError) {
+        return { success: false, error: passwordError };
+    }
+    if (typeof token !== 'string' || !token || token.length > 200) {
+        return { success: false, error: 'This reset link is invalid or has expired' };
+    }
+    const ip = await getClientIp();
+    if (!rateLimit(`resetconfirm:ip:${ip}`, 20, RATE_WINDOW_MS)) {
+        return { success: false, error: 'Too many attempts. Please try again later.' };
     }
     try {
         const userId = await consumePasswordResetToken(token);

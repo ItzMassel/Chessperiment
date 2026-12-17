@@ -1,4 +1,4 @@
-import { pgTable, uuid, text, integer, boolean, timestamp, jsonb, doublePrecision, primaryKey } from 'drizzle-orm/pg-core';
+import { pgTable, uuid, text, integer, boolean, timestamp, jsonb, doublePrecision, primaryKey, uniqueIndex } from 'drizzle-orm/pg-core';
 
 export const projects = pgTable('projects', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -52,7 +52,9 @@ export const marketplaceReviews = pgTable('marketplace_reviews', {
   text: text('text').notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }),
-});
+}, (table) => [
+  uniqueIndex('marketplace_reviews_item_user_idx').on(table.marketplaceItemId, table.userId),
+]);
 
 export const marketplaceReports = pgTable('marketplace_reports', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -80,6 +82,16 @@ export const creatorProfiles = pgTable('creator_profiles', {
   followers: jsonb('followers').default([]).notNull(),
   following: jsonb('following').default([]).notNull(),
 });
+
+// One row per "follower follows creator". Replaces the followers/following jsonb arrays above,
+// which are kept only as the source for the one-off backfill.
+export const creatorFollows = pgTable('creator_follows', {
+  userId: text('user_id').notNull(),
+  creatorId: text('creator_id').notNull().references(() => creatorProfiles.userId, { onDelete: 'cascade' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.userId, table.creatorId] }),
+]);
 
 export const notifications = pgTable('notifications', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -223,6 +235,8 @@ export const users = pgTable('users', {
   // Null until the user sets a password locally, or lazily migrates from
   // Firebase on next successful login (see lib/firebase-legacy-auth.ts).
   passwordHash: text('password_hash'),
+  // Bumped on password reset; JWT sessions carrying an older value are rejected (see auth.ts).
+  sessionVersion: integer('session_version').notNull().default(0),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
 

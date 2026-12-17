@@ -1,5 +1,8 @@
 'use server';
 
+// Read-only, public listing actions. Anything that writes lives in app/actions/marketplace.ts,
+// which checks the session. Do not add write functions here: every export is browser-callable.
+
 import 'server-only';
 import { getMarketplaceItems as getMI, getMarketplaceItem as getMItem, searchMarketplaceItems as searchMI, getCreatorMarketplaceItems as getCreatorItems } from '@/db';
 import { MarketplaceItem, SortOption } from './marketplace-types';
@@ -26,11 +29,6 @@ export async function getMarketplaceItem(id: string): Promise<MarketplaceItem | 
         console.error(`Error fetching item ${id}:`, error);
         return null;
     }
-}
-
-export async function createMarketplaceItem(item: Omit<MarketplaceItem, 'id' | 'rating' | 'reviewCount' | 'isNew' | 'stars_total' | 'stars_count' | 'views' | 'forkCount' | 'date_published'>): Promise<string> {
-    const { createMarketplaceItem: createItem } = await import('@/db');
-    return createItem(item);
 }
 
 export async function searchMarketplaceItems(query: string, type?: 'board' | 'pieces' | 'game'): Promise<MarketplaceItem[]> {
