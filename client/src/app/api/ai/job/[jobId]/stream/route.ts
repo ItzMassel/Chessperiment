@@ -28,37 +28,50 @@ export async function GET(
   }
 
   const afterParam = request.nextUrl.searchParams.get('after');
-  const after = afterParam !== null ? parseInt(afterParam, 10) : 0;
+  const parsedAfter = afterParam !== null ? parseInt(afterParam, 10) : 0;
+  const after = Number.isFinite(parsedAfter) && parsedAfter > 0 ? parsedAfter : 0;
 
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream({
     start(controller) {
-      let unsubscribe: () => void;
+      let unsubscribe: (() => void) | null = null;
+      let finished = false;
+
+      // Safe to call before subscribeToJob has returned (events of a finished job are
+      // replayed synchronously, before `unsubscribe` exists).
+      function finish() {
+        if (finished) return;
+        finished = true;
+        unsubscribe?.();
+        try { controller.close(); } catch { /* already closed */ }
+      }
 
       function send(event: SSEEvent) {
+        if (finished) return;
         const chunk = `event: ${event.type}\ndata: ${JSON.stringify(event.data)}\n\n`;
         try {
           controller.enqueue(encoder.encode(chunk));
         } catch {
           /* controller already closed */
         }
-        if (event.type === 'done' || event.type === 'error') {
-          unsubscribe?.();
-          try { controller.close(); } catch { /* already closed */ }
-        }
+        if (event.type === 'done' || event.type === 'error') finish();
       }
 
       unsubscribe = subscribeToJob(job, send, after);
 
-      if (job.status === 'done' || job.status === 'error') {
-        try { controller.close(); } catch { /* already closed */ }
+      // The replay may already have finished the stream: unsubscribe now that it exists.
+      if (finished) {
+        unsubscribe();
+        return;
       }
 
-      request.signal.addEventListener('abort', () => {
-        unsubscribe?.();
-        try { controller.close(); } catch { /* already closed */ }
-      });
+      if (job.status === 'done' || job.status === 'error') {
+        finish();
+        return;
+      }
+
+      request.signal.addEventListener('abort', finish);
     },
   });
 

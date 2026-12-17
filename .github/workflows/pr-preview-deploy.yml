@@ -4,21 +4,64 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-preview-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+# SECURITY NOTES (owner action required on the server, this repo cannot enforce them):
+# - This job builds and RUNS pull request code on the preview server. Therefore it only runs
+#   for PRs from branches of THIS repository (no forks), i.e. from people with write access.
+# - Run previews on a SEPARATE machine / unprivileged user from production and beta. The SSH key
+#   in SERVER_SSH_KEY should only be able to reach that preview user (ideally restricted in
+#   authorized_keys), and the preview user must not be able to read production/beta files.
+# - Put preview-only (non-production) secrets in /opt/chessperiment/preview-env/client.env.local
+#   and /opt/chessperiment/preview-env/server.env. The script below falls back to copying the
+#   beta .env files only while those files do not exist yet; remove that fallback afterwards.
+# - Optional: create a GitHub Environment "pr-preview" with required reviewers and move the
+#   SERVER_* secrets into it, so a deployment needs approval.
+# - Branch names and PR fields are only passed through env variables and validated; never put
+#   GitHub expression syntax directly into the script.
+
 jobs:
   deploy:
+    # Skip fork PRs (they would run untrusted code on the server).
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
+    environment: pr-preview
 
     steps:
+      - name: Validate PR fields
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BRANCH: ${{ github.head_ref }}
+        run: |
+          if ! [[ "$PR_NUMBER" =~ ^[0-9]{1,6}$ ]]; then
+            echo "Invalid PR number"; exit 1
+          fi
+          # strict allow-list: no leading '-' or '/', no '..', no shell metacharacters
+          if ! [[ "$PR_BRANCH" =~ ^[A-Za-z0-9_][A-Za-z0-9._/-]{0,99}$ ]] || [[ "$PR_BRANCH" == *..* ]]; then
+            echo "Invalid branch name, refusing to deploy"; exit 1
+          fi
+
       - name: Deploy PR Preview
         uses: appleboy/ssh-action@v1.2.0
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BRANCH: ${{ github.head_ref }}
         with:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
           envs: PR_NUMBER,PR_BRANCH
           script: |
-            PR_NUMBER=${{ github.event.pull_request.number }}
-            PR_BRANCH=${{ github.head_ref }}
+            # Re-validate on the server (defense in depth); values arrive as env variables.
+            case "$PR_NUMBER" in ''|*[!0-9]*) echo "bad PR number"; exit 1;; esac
+            if ! printf '%s' "$PR_BRANCH" | grep -Eq '^[A-Za-z0-9_][A-Za-z0-9._/-]{0,99}$' || printf '%s' "$PR_BRANCH" | grep -q '\.\.'; then
+              echo "bad branch name"; exit 1
+            fi
             FRONTEND_PORT=$((4000 + PR_NUMBER))
             BACKEND_PORT=$((5000 + PR_NUMBER))
             DIR="/opt/chessperiment/pr-${PR_NUMBER}"
@@ -30,12 +73,17 @@ jobs:
               git checkout "$PR_BRANCH"
               git pull origin "$PR_BRANCH"
             else
-              git clone -b "$PR_BRANCH" https://github.com/ItzMassel/chessperiment "$DIR"
+              git clone -b "$PR_BRANCH" -- https://github.com/ItzMassel/chessperiment "$DIR"
             fi
 
-            # Copy .env files from beta as base
-            cp /opt/chessperiment/chessperiment-beta/client/.env.local "$DIR/client/.env.local"
-            cp /opt/chessperiment/chessperiment-beta/server/.env "$DIR/server/.env"
+            # Env files: prefer dedicated preview-only secrets; fall back to beta's (see notes at top)
+            if [ -f /opt/chessperiment/preview-env/client.env.local ] && [ -f /opt/chessperiment/preview-env/server.env ]; then
+              cp /opt/chessperiment/preview-env/client.env.local "$DIR/client/.env.local"
+              cp /opt/chessperiment/preview-env/server.env "$DIR/server/.env"
+            else
+              cp /opt/chessperiment/chessperiment-beta/client/.env.local "$DIR/client/.env.local"
+              cp /opt/chessperiment/chessperiment-beta/server/.env "$DIR/server/.env"
+            fi
 
             # Set correct ports and URLs
             BETA_AUTH_ORIGIN="https://beta.chessperiment.app"

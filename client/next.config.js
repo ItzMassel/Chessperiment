@@ -65,6 +65,18 @@ const nextConfig = {
   async headers() {
     return [
       {
+        // Conservative security headers for every route. No iframe/embed use exists in the
+        // app (og-image is a plain image route), so same-origin framing only is safe.
+        // No CSP on purpose: inline scripts (next-intl/theme), BotID, Vercel analytics,
+        // Blockly and the Stockfish wasm worker would need an extensive, easy-to-break allowlist.
+        source: "/:path*",
+        headers: [
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+          { key: "X-Frame-Options", value: "SAMEORIGIN" },
+        ],
+      },
+      {
         source: "/((?!api).*)",
         headers: [
           {
