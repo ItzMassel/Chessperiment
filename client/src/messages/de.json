@@ -512,6 +512,18 @@
                     "label": "Distanz",
                     "desc": "Die Chebyshev-Distanz (Schachfelder) oder Hex-Distanz vom Start- zum Zielfeld."
                 },
+                "targetEmpty": {
+                    "label": "Zielfeld ist leer",
+                    "desc": "1, wenn auf dem Zielfeld keine Figur steht, sonst 0."
+                },
+                "targetEnemy": {
+                    "label": "Zielfeld hat Gegner",
+                    "desc": "1, wenn auf dem Zielfeld eine gegnerische Figur steht, sonst 0."
+                },
+                "hasMoved": {
+                    "label": "Hat sich bewegt",
+                    "desc": "1, wenn diese Figur in diesem Spiel schon gezogen hat, sonst 0."
+                },
                 "cooldown": {
                     "label": "Cooldown",
                     "desc": "Der aktuelle Cooldown-Zähler der Figur. Wenn größer als 0, kann die Figur sich nicht bewegen."
@@ -610,7 +622,26 @@
     "Projects": {
         "title": "Projekte"
     },
+    "NotificationBell": {
+        "title": "Benachrichtigungen",
+        "markAllRead": "Alle als gelesen markieren",
+        "loading": "Lädt...",
+        "empty": "Noch keine Benachrichtigungen",
+        "unread": "ungelesen",
+        "newPublish": "{actor} hat \"{item}\" veröffentlicht",
+        "newReview": "{actor} hat \"{item}\" bewertet",
+        "itemForked": "{actor} hat \"{item}\" geforkt",
+        "newFollower": "{actor} folgt dir jetzt"
+    },
     "Library": {
+        "title": "Bibliothek",
+        "details": "Details",
+        "lastUpdated": "Zuletzt aktualisiert",
+        "edit": "Bearbeiten",
+        "backToLibrary": "Zurück zur Bibliothek",
+        "play": "Spielen",
+        "publish": "Veröffentlichen",
+        "size": "Größe",
         "importWarning": "Dadurch wird die Figur in das ausgewählte Projekt kopiert.",
         "loadingProjects": "Lade Projekte...",
         "noProjectsFound": "Keine Projekte gefunden.",

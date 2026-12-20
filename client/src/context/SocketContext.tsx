@@ -8,6 +8,8 @@ import type { Socket } from "socket.io-client";
 interface SocketContextValue {
   socket: Socket | null;
   isConnected: boolean;
+  /** The server has accepted this connection's player (player_registered), so room requests are tied to it */
+  isRegistered: boolean;
 }
 
 const SocketContext = createContext<SocketContextValue | null>(null);
@@ -15,6 +17,7 @@ const SocketContext = createContext<SocketContextValue | null>(null);
 export function SocketProvider({ children }: { children: React.ReactNode }) {
   const [socket, setSocket] = useState<Socket | null>(null);
   const [isConnected, setIsConnected] = useState(false);
+  const [isRegistered, setIsRegistered] = useState(false);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -22,10 +25,12 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
     setSocket(s);
 
     const onConnect = () => setIsConnected(true);
-    const onDisconnect = () => setIsConnected(false);
+    const onDisconnect = () => { setIsConnected(false); setIsRegistered(false); };
+    const onRegistered = () => setIsRegistered(true);
 
     s.on("connect", onConnect);
     s.on("disconnect", onDisconnect);
+    s.on("player_registered", onRegistered);
 
     if (s.connected) setIsConnected(true);
 
@@ -44,12 +49,13 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
     return () => {
       s.off("connect", onConnect);
       s.off("disconnect", onDisconnect);
+      s.off("player_registered", onRegistered);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
   }, []);
 
   return (
-    <SocketContext.Provider value={{ socket, isConnected }}>
+    <SocketContext.Provider value={{ socket, isConnected, isRegistered }}>
       {children}
     </SocketContext.Provider>
   );
@@ -69,4 +75,12 @@ export function useSocketConnection() {
     throw new Error("useSocketConnection must be used inside SocketProvider");
   }
   return ctx.isConnected;
+}
+
+export function useSocketRegistered() {
+  const ctx = useContext(SocketContext);
+  if (ctx === null) {
+    throw new Error("useSocketRegistered must be used inside SocketProvider");
+  }
+  return ctx.isRegistered;
 }

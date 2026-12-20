@@ -48,7 +48,7 @@ const DraggablePiece = React.memo(({ piece, size, amIAtTurn }: { piece: Piece; s
                 ref={setNodeRef}
                 style={style}
                 {...(amIAtTurn ? { ...attributes, ...listeners } : {})}
-                className={`cursor-${amIAtTurn ? 'grab' : 'default'} ${isDragging ? 'opacity-0' : 'opacity-100'} relative z-20 w-full h-full flex items-center justify-center`}
+                className={`${amIAtTurn ? 'cursor-grab touch-none' : 'cursor-default'} ${isDragging ? 'opacity-0' : 'opacity-100'} relative z-20 w-full h-full flex items-center justify-center`}
             >
                 <PieceRenderer
                     type={piece.type}

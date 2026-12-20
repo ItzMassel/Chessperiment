@@ -780,7 +780,7 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
             <div className="relative z-50 flex flex-col items-center gap-2 mb-8 px-4 py-3 bg-white/90 dark:bg-stone-900/90 backdrop-blur-md rounded-2xl border border-stone-200 dark:border-white/10 shadow-xl max-w-[95vw]">
 
                 {/* ── Row 1: Board shape ── */}
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center justify-center gap-2">
                     {/* Grid Type */}
                     <div className="flex bg-stone-100 dark:bg-white/5 rounded-xl p-1 border border-stone-200 dark:border-white/5">
                         {[
@@ -811,7 +811,7 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
                         ))}
                     </div>
 
-                    <div className="w-px h-6 bg-stone-900/10 dark:bg-white/10" />
+                    <div className="hidden sm:block w-px h-6 bg-stone-900/10 dark:bg-white/10" />
 
                     {/* Grid Size — click the number to edit, Enter/blur to confirm */}
                     <div className="flex items-center gap-1" title={t('gridSize')}>
@@ -873,7 +873,7 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
                         )}
                     </div>
 
-                    <div className="w-px h-6 bg-stone-900/10 dark:bg-white/10" />
+                    <div className="hidden sm:block w-px h-6 bg-stone-900/10 dark:bg-white/10" />
 
                     {/* Symmetry */}
                     <div className="flex bg-stone-100 dark:bg-white/5 rounded-xl p-1 border border-stone-200 dark:border-white/5">
@@ -896,7 +896,7 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
                 </div>
 
                 {/* ── Row 2: View controls ── */}
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center justify-center gap-2">
                     {/* Zoom */}
                     <div className="flex items-center gap-1.5">
                         <button
@@ -916,7 +916,7 @@ export default function BoardEditor({ editMode, selectedPiece, boardStyle, gener
                         </button>
                     </div>
 
-                    <div className="w-px h-4 bg-stone-900/10 dark:bg-white/10" />
+                    <div className="hidden sm:block w-px h-4 bg-stone-900/10 dark:bg-white/10" />
 
                     {/* Clear + Hex Guide */}
                     <div className="flex items-center gap-2">

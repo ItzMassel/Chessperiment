@@ -512,6 +512,18 @@
                     "label": "Distance",
                     "desc": "The Chebyshev distance (square grids) or hex distance from the starting square to the target square."
                 },
+                "targetEmpty": {
+                    "label": "Target Is Empty",
+                    "desc": "1 if the target square has no piece, otherwise 0."
+                },
+                "targetEnemy": {
+                    "label": "Target Has Enemy",
+                    "desc": "1 if the target square holds an enemy piece, otherwise 0."
+                },
+                "hasMoved": {
+                    "label": "Has Moved",
+                    "desc": "1 if this piece has already moved this game, otherwise 0."
+                },
                 "cooldown": {
                     "label": "Cooldown",
                     "desc": "The piece's current cooldown counter. When above 0, the piece cannot move."
@@ -610,7 +622,26 @@
     "Projects": {
         "title": "Projects"
     },
+    "NotificationBell": {
+        "title": "Notifications",
+        "markAllRead": "Mark all read",
+        "loading": "Loading...",
+        "empty": "No notifications yet",
+        "unread": "unread",
+        "newPublish": "{actor} published \"{item}\"",
+        "newReview": "{actor} reviewed \"{item}\"",
+        "itemForked": "{actor} forked \"{item}\"",
+        "newFollower": "{actor} started following you"
+    },
     "Library": {
+        "title": "Library",
+        "details": "Details",
+        "lastUpdated": "Last updated",
+        "edit": "Edit",
+        "backToLibrary": "Back to Library",
+        "play": "Play",
+        "publish": "Publish",
+        "size": "Size",
         "importWarning": "This will copy the piece into the selected project.",
         "loadingProjects": "Loading projects...",
         "noProjectsFound": "No projects found.",
