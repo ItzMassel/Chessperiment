@@ -123,7 +123,31 @@ const corsOptions = {
 
 const MAX_BUFFER_BYTES = Number(process.env.MAX_HTTP_BUFFER_SIZE) || 1e6; // custom games carry their pieces' images
 const CHAT_MAX_LENGTH = 500;
-const CHAT_HISTORY_LIMIT = 200;
+// Limits. Every one can be changed through the environment; a value that is not a positive
+// number falls back to the default.
+const envNumber = (name, fallback) => {
+  const n = Number(process.env[name]);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+};
+const CHAT_HISTORY_LIMIT = envNumber("CHAT_HISTORY_LIMIT", 200); // messages kept per room
+const MAX_ROOMS = envNumber("MAX_ROOMS", 5000); // rooms that exist at once
+const MAX_ROOM_MEMBERS = envNumber("MAX_ROOM_MEMBERS", 100); // sockets (players and spectators) in one room
+const ROOM_CREATE_PER_IP = envNumber("ROOM_CREATE_PER_IP", 30); // rooms one address may create ...
+const ROOM_CREATE_WINDOW_MS = envNumber("ROOM_CREATE_WINDOW_MS", 10 * 60 * 1000); // ... per this long
+const ROOM_IDLE_MS = envNumber("ROOM_IDLE_MS", 60 * 60 * 1000); // rooms nobody played in are removed after this
+const ENDED_ROOM_IDLE_MS = envNumber("ENDED_ROOM_IDLE_MS", 30 * 60 * 1000); // finished rooms are kept this long (rematch, chat)
+const ROOM_SWEEP_MS = envNumber("ROOM_SWEEP_MS", 10 * 60 * 1000); // how often rooms are checked for the two above
+// Size limits of custom games (the board's squares are named with the letters a-z)
+const MAX_BOARD_COLS = Math.min(26, envNumber("MAX_BOARD_COLS", 26));
+const MAX_BOARD_ROWS = envNumber("MAX_BOARD_ROWS", 32);
+const MAX_PLACED_PIECES = envNumber("MAX_PLACED_PIECES", 1024);
+const MAX_CUSTOM_PIECES = envNumber("MAX_CUSTOM_PIECES", 64);
+const MAX_PIECE_RULES = envNumber("MAX_PIECE_RULES", 1000); // move rules of one piece
+const MAX_LOGIC_BLOCKS = envNumber("MAX_LOGIC_BLOCKS", 200); // logic blocks of one piece or square
+const MAX_LOGIC_DEPTH = envNumber("MAX_LOGIC_DEPTH", 50); // longest chain of blocks that run after one another
+const MAX_SQUARE_LOGICS = envNumber("MAX_SQUARE_LOGICS", 1024);
+const MAX_PROJECT_NODES = envNumber("MAX_PROJECT_NODES", 200000); // values (objects, arrays, strings...) in a whole game setup
+const MAX_PROJECT_DEPTH = envNumber("MAX_PROJECT_DEPTH", 32); // how deep objects and arrays may be nested
 const RECLAIM_AFTER_MS = 60 * 1000; // a seat of a disconnected player can be taken after this long
 
 // --- Player identity -----------------------------------------------------------------------
@@ -180,6 +204,113 @@ const asRoomId = (v) => {
   const upper = s ? s.toUpperCase() : null;
   return upper && ROOM_ID_PATTERN.test(upper) ? upper : null;
 };
+/** True when `value` has more than `maxNodes` values in it or is nested deeper than `maxDepth`. */
+function tooBig(value, maxNodes, maxDepth) {
+  let nodes = 0;
+  const stack = [[value, 1]];
+  while (stack.length > 0) {
+    const [current, depth] = stack.pop();
+    if (++nodes > maxNodes || depth > maxDepth) return true;
+    if (current && typeof current === "object") {
+      for (const child of Array.isArray(current) ? current : Object.values(current)) stack.push([child, depth + 1]);
+    }
+  }
+  return false;
+}
+
+/** The length of the longest chain of blocks that run one after another in a piece's logic. */
+function logicDepth(blocks) {
+  const byId = new Map();
+  for (const block of blocks) if (isPlainObject(block) && typeof block.instanceId === "string") byId.set(block.instanceId, block);
+  const memo = new Map();
+  const walk = (block, path) => {
+    if (memo.has(block)) return memo.get(block);
+    if (path.has(block)) return 0; // a loop: the engine stops it when it runs
+    path.add(block);
+    let longest = 0;
+    for (const key of ["childId", "thenChildId", "elseChildId"]) {
+      const child = typeof block[key] === "string" ? byId.get(block[key]) : null;
+      if (child) longest = Math.max(longest, walk(child, path));
+    }
+    path.delete(block);
+    memo.set(block, longest + 1);
+    return longest + 1;
+  };
+  let deepest = 0;
+  for (const block of byId.values()) deepest = Math.max(deepest, walk(block, new Set()));
+  return deepest;
+}
+
+/** Checks a list of logic blocks. Returns the reason it is not acceptable, or null. */
+function checkLogic(blocks, what) {
+  if (blocks === undefined || blocks === null) return null;
+  if (!Array.isArray(blocks)) return `${what}: logic must be a list`;
+  if (blocks.length > MAX_LOGIC_BLOCKS) return `${what}: more than ${MAX_LOGIC_BLOCKS} logic blocks`;
+  if (blocks.some((block) => !isPlainObject(block))) return `${what}: invalid logic block`;
+  if (logicDepth(blocks) > MAX_LOGIC_DEPTH) return `${what}: logic blocks are nested deeper than ${MAX_LOGIC_DEPTH}`;
+  return null;
+}
+
+/**
+ * Checks the project of a custom game that a client sends, before the engine is built from it.
+ * Returns why it is not acceptable, or null.
+ */
+function checkCustomData(data) {
+  if (!isPlainObject(data)) return "the game setup is not an object";
+  const size = (n, max, name) =>
+    n === undefined || (Number.isInteger(n) && n >= 1 && n <= max) ? null : `${name} must be a whole number from 1 to ${max}`;
+  const sizeError = size(data.cols, MAX_BOARD_COLS, "columns") || size(data.rows, MAX_BOARD_ROWS, "rows");
+  if (sizeError) return sizeError;
+  if (tooBig(data, MAX_PROJECT_NODES, MAX_PROJECT_DEPTH)) return "the game setup is too large or too deeply nested";
+  if (data.gridType !== undefined && data.gridType !== "square" && data.gridType !== "hex") return "unknown grid type";
+
+  const squares = (data.cols || 8) * (data.rows || 8);
+  const placed = data.placedPieces;
+  if (placed !== undefined && placed !== null) {
+    if (!isPlainObject(placed)) return "placed pieces must be an object";
+    const entries = Object.entries(placed);
+    if (entries.length > Math.min(MAX_PLACED_PIECES, squares)) return "too many pieces on the board";
+    for (const [square, piece] of entries) {
+      if (!/^[a-z]\d{1,2}$|^-?\d{1,3},-?\d{1,3}$/i.test(square)) return "invalid square of a piece";
+      if (!isPlainObject(piece) || typeof piece.type !== "string" || typeof piece.color !== "string") return "invalid piece";
+    }
+  }
+  for (const key of ["activeSquares"]) {
+    const list = data[key];
+    if (list === undefined || list === null) continue;
+    if (!Array.isArray(list) || list.length > squares || list.some((sq) => typeof sq !== "string" || sq.length > 12)) {
+      return "invalid active squares";
+    }
+  }
+  const squareLogic = data.squareLogic;
+  if (squareLogic !== undefined && squareLogic !== null) {
+    if (!isPlainObject(squareLogic)) return "square logic must be an object";
+    const entries = Object.entries(squareLogic);
+    if (entries.length > Math.min(MAX_SQUARE_LOGICS, squares)) return "too many squares with logic";
+    for (const [square, def] of entries) {
+      if (!isPlainObject(def)) return "invalid square logic";
+      const blocks = def.logic ?? def.blocks;
+      const problem = checkLogic(blocks, `square ${square}`);
+      if (problem) return problem;
+    }
+  }
+  const pieces = data.customPieces;
+  if (pieces !== undefined && pieces !== null) {
+    if (!Array.isArray(pieces)) return "custom pieces must be a list";
+    if (pieces.length > MAX_CUSTOM_PIECES) return `more than ${MAX_CUSTOM_PIECES} custom pieces`;
+    for (const piece of pieces) {
+      if (!isPlainObject(piece)) return "invalid custom piece";
+      const name = String(piece.name || piece.type || "piece").substring(0, 40);
+      for (const key of ["rules", "moves"]) {
+        if (piece[key] === undefined || piece[key] === null) continue;
+        if (!Array.isArray(piece[key]) || piece[key].length > MAX_PIECE_RULES) return `${name}: too many moves`;
+      }
+      const problem = checkLogic(piece.logic, name);
+      if (problem) return problem;
+    }
+  }
+  return null;
+}
 const ack = (callback, value) => {
   if (typeof callback !== "function") return;
   try {
@@ -568,6 +699,15 @@ async function matchmakeNow() {
         continue;
       }
 
+      // No room for another game: both are told, nobody keeps searching for a game that cannot start
+      if (games.size >= MAX_ROOMS) {
+        for (const socket of [socket1, socket2]) {
+          socket.emit("error", { message: "The server is full right now, please try again later", code: "server_full" });
+          socket.emit("search_cancelled");
+        }
+        continue;
+      }
+
       const game = new Game(p1);
       game.addPlayer(p2);
       game.status = "playing";
@@ -855,6 +995,37 @@ function broadcastMove(roomId, game, move) {
   });
 }
 
+/** The address a socket connected from (the last hop of X-Forwarded-For when the server sits behind proxies we trust). */
+function clientAddress(socket) {
+  const hops = Number(process.env.TRUST_PROXY ?? 1);
+  const forwarded = String(socket.handshake.headers["x-forwarded-for"] || "")
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (hops >= 1 && forwarded.length > 0) return forwarded[Math.max(0, forwarded.length - hops)];
+  return socket.handshake.address || "unknown";
+}
+
+// How many rooms each address made lately (creating rooms is what costs the server memory)
+const roomCreations = new Map(); // address -> times
+const roomCreationAllowed = (address) => {
+  const now = Date.now();
+  const recent = (roomCreations.get(address) || []).filter((t) => t > now - ROOM_CREATE_WINDOW_MS);
+  if (recent.length >= ROOM_CREATE_PER_IP) {
+    roomCreations.set(address, recent);
+    return false;
+  }
+  recent.push(now);
+  roomCreations.set(address, recent);
+  return true;
+};
+setInterval(() => {
+  const cutoff = Date.now() - ROOM_CREATE_WINDOW_MS;
+  for (const [address, times] of roomCreations) {
+    if (!times.some((t) => t > cutoff)) roomCreations.delete(address);
+  }
+}, Math.max(ROOM_CREATE_WINDOW_MS, 1000)).unref();
+
 io.on("connection", (socket) => {
   console.log("connected:", socket.id);
 
@@ -969,7 +1140,7 @@ io.on("connection", (socket) => {
       }
     } catch (error) {
       console.error("[Stockfish] Error processing move:", error);
-      socket.emit("computer_move_result", { bestMove: null });
+      socket.emit("computer_move_result", { bestMove: null, reason: "engine_error" });
     }
   }));
 
@@ -1045,7 +1216,8 @@ io.on("connection", (socket) => {
     const roomId = await getPlayerRoom(playerId);
     if (roomId) {
       const game = await getGame(roomId);
-      if (game && game.status !== "ended") {
+      // Finished rooms too: rematch requests and chat still go through the room
+      if (game) {
         socket.join(roomId);
         const color = game.getColorForPlayer(playerId);
         socket.emit("rejoin_game", rejoinPayload(game, color, playerId));
@@ -1123,11 +1295,9 @@ io.on("connection", (socket) => {
 
     let customData = null;
     if (data.customData !== undefined && data.customData !== null) {
-      const cols = data.customData.cols;
-      const rows = data.customData.rows;
-      const sizeOk = (n) => n === undefined || (Number.isInteger(n) && n >= 1 && n <= 64);
-      if (!isPlainObject(data.customData) || !sizeOk(cols) || !sizeOk(rows)) {
-        socket.emit("error", { message: "Invalid game setup" });
+      const problem = checkCustomData(data.customData);
+      if (problem) {
+        socket.emit("error", { message: `Invalid game setup: ${problem}`, code: "invalid_setup" });
         return;
       }
       customData = data.customData;
@@ -1151,15 +1321,31 @@ io.on("connection", (socket) => {
           });
           return;
         }
+        // A player of a finished room gets its state (the room stays finished)
+        if (existingColor) {
+          socket.join(code);
+          socket.emit("rejoin_game", rejoinPayload(existing, existingColor, playerId));
+          return;
+        }
         // Nobody can take over, replace or reopen an existing room
         socket.emit("error", { message: "Room already exists", code: "room_exists" });
         return;
       }
     }
 
+    if (!roomCreationAllowed(clientAddress(socket))) {
+      socket.emit("error", { message: "Too many rooms created, please try again later", code: "rate_limited" });
+      return;
+    }
+
     // A new room means leaving the one the player was in
     await leaveRoomFor(socket, playerId);
     leaveOtherRooms(socket);
+    // (after leaving: a room of their own that nobody else is in is gone by now and makes space)
+    if (games.size >= MAX_ROOMS) {
+      socket.emit("error", { message: "The server is full right now, please try again later", code: "server_full" });
+      return;
+    }
 
     const game = new Game(playerId);
     if (code) game.roomId = code;
@@ -1250,6 +1436,10 @@ io.on("connection", (socket) => {
     }
 
     const watch = () => {
+      if ((io.sockets.adapter.rooms.get(roomId)?.size || 0) >= MAX_ROOM_MEMBERS) {
+        socket.emit("error", { message: "This room is full", code: "room_full" });
+        return;
+      }
       socket.data.spectating = roomId;
       leaveOtherRooms(socket, roomId);
       socket.join(roomId);
@@ -1632,63 +1822,59 @@ io.on("connection", (socket) => {
     if (playerId && playerToSocket.get(playerId) === socket.id) {
       playerToSocket.delete(playerId);
       disconnectedAt.set(playerId, Date.now());
-      const at = memoryQueue.indexOf(playerId);
-      if (at >= 0) memoryQueue.splice(at, 1);
+      // (in whichever queue is used: a player who is gone must never be matched)
+      removeFromQueue(playerId);
     }
   });
 });
 
-// Periodic cleanup of inactive rooms (every 10 minutes)
-setInterval(
-  async () => {
-    const now = Date.now();
-    const oneHour = 60 * 60 * 1000; // 1 hour in milliseconds
-    let cleanedCount = 0;
+// Periodic cleanup of rooms nobody plays in: finished ones soon (they only stay for a rematch
+// and chat), the others after an hour of no activity
+async function sweepRooms() {
+  const now = Date.now();
+  let cleanedCount = 0;
 
-    for (const [roomId, game] of games.entries()) {
-      if (now - game.lastActivity > oneHour) {
-        console.log(
-          `[Cleanup] Deleting inactive room ${roomId} (last activity: ${new Date(game.lastActivity).toISOString()})`,
-        );
-        games.delete(roomId);
+  for (const [roomId, game] of [...games.entries()]) {
+    // How long a room has been finished is not saved: it counts from when this sweep first sees it so
+    if (game.status === "ended" && !game.endedSeenAt) game.endedSeenAt = now;
+    const idleFor = now - game.lastActivity;
+    const expired =
+      idleFor > ROOM_IDLE_MS || (game.status === "ended" && now - Math.max(game.endedSeenAt, game.lastActivity) > ENDED_ROOM_IDLE_MS);
+    if (!expired) continue;
 
-        // A player's link is only removed when it still points at this room: the player may
-        // have moved on to a newer one
+    console.log(`[Cleanup] Deleting inactive room ${roomId} (last activity: ${new Date(game.lastActivity).toISOString()})`);
+    games.delete(roomId);
+
+    // A player's link is only removed when it still points at this room: the player may
+    // have moved on to a newer one
+    for (const id of [game.players.white, game.players.black]) {
+      if (!id) continue;
+      if (playerToRoom.get(id) === roomId) playerToRoom.delete(id);
+      disconnectedAt.delete(id);
+    }
+
+    // Clean up Redis if enabled
+    if (redisEnabled && redisClient) {
+      try {
+        await redisClient.del(`game:${roomId}`);
         for (const id of [game.players.white, game.players.black]) {
-          if (!id) continue;
-          if (playerToRoom.get(id) === roomId) playerToRoom.delete(id);
-          disconnectedAt.delete(id);
-        }
-
-        // Clean up Redis if enabled
-        if (redisEnabled && redisClient) {
-          try {
-            await redisClient.del(`game:${roomId}`);
-            for (const id of [game.players.white, game.players.black]) {
-              if (id && (await redisClient.get(`playerRoom:${id}`)) === roomId) {
-                await redisClient.del(`playerRoom:${id}`);
-              }
-            }
-          } catch (err) {
-            console.error(
-              `[Cleanup] Error cleaning up Redis for room ${roomId}:`,
-              err,
-            );
+          if (id && (await redisClient.get(`playerRoom:${id}`)) === roomId) {
+            await redisClient.del(`playerRoom:${id}`);
           }
         }
-
-        cleanedCount++;
+      } catch (err) {
+        console.error(`[Cleanup] Error cleaning up Redis for room ${roomId}:`, err);
       }
     }
 
-    if (cleanedCount > 0) {
-      console.log(
-        `[Cleanup] Removed ${cleanedCount} inactive room(s). Active rooms: ${games.size}`,
-      );
-    }
-  },
-  10 * 60 * 1000,
-); // Run every 10 minutes
+    cleanedCount++;
+  }
+
+  if (cleanedCount > 0) {
+    console.log(`[Cleanup] Removed ${cleanedCount} inactive room(s). Active rooms: ${games.size}`);
+  }
+}
+setInterval(() => sweepRooms().catch((err) => console.error("[Cleanup] Failed:", err)), ROOM_SWEEP_MS);
 
 // Periodic position sync to the clients of running standard games (every 5 seconds).
 // Custom games have their own board state, finished games need no more positions.

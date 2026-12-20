@@ -15,7 +15,7 @@ let server;
 before(async () => {
   server = spawn(process.execPath, ["new_server.js"], {
     cwd: serverDir,
-    env: { ...process.env, PORT: String(port), REDIS_URL: "redis://127.0.0.1:1" },
+    env: { ...process.env, PORT: String(port), REDIS_URL: "redis://127.0.0.1:1", ROOM_CREATE_PER_IP: "100000" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let output = "";
@@ -987,4 +987,283 @@ test("B21: with Redis a player searching twice is not matched with themself", { 
     srv?.kill();
     redis.kill();
   }
+});
+
+// ---------------------------------------------------------------------------------------------
+// Second round: quick match, finished rooms, limits, project validation
+
+/** Connects to the server on `where`, registers (a token comes back to rejoin with) and resolves { socket, id, token }. */
+async function connectTo(where, id, token) {
+  const socket = io(`http://127.0.0.1:${where}`, { transports: ["websocket"] });
+  sockets.push(socket);
+  await next(socket, "connect");
+  const answer = next(socket, "player_registered");
+  socket.emit("register_player", { playerId: id, token });
+  const registration = await answer;
+  return { socket, id, token: registration.token };
+}
+
+test("N10: a player who closed the page is not matched, whatever they do next", async () => {
+  const gone = await connectTo(port, "n10-gone");
+  const searching = next(gone.socket, "quick_search_started");
+  gone.socket.emit("find_match");
+  await searching;
+  gone.socket.close();
+  await sleep(100);
+  // the same player is back (a new socket), but not searching
+  const back = await connectTo(port, "n10-gone", gone.token);
+  const waiting = await connectTo(port, "n10-waiting");
+  waiting.socket.emit("find_match");
+  assert.deepEqual(await collect(back.socket, "match_found", 400), []);
+  assert.deepEqual(await collect(waiting.socket, "match_found", 100), []);
+  // somebody who searches now is matched with the one who waits
+  const third = await connectTo(port, "n10-third");
+  const found = Promise.all([next(waiting.socket, "match_found"), next(third.socket, "match_found")]);
+  third.socket.emit("find_match");
+  const [a, b] = await found;
+  assert.equal(a.roomId, b.roomId);
+
+  // cancelling takes a player out of the queue, too
+  const quitter = await connectTo(port, "n10-quitter");
+  quitter.socket.emit("find_match");
+  const cancelled = next(quitter.socket, "search_cancelled");
+  quitter.socket.emit("cancel_search");
+  await cancelled;
+  const other = await connectTo(port, "n10-other");
+  other.socket.emit("find_match");
+  assert.deepEqual(await collect(quitter.socket, "match_found", 400), []);
+});
+
+test("N10: with Redis a player who closed the page is not matched either", { skip: !hasRedis }, async () => {
+  const redisPort = 6900 + Math.floor(Math.random() * 400);
+  const redis = await spawnProcess(hasRedis, ["--port", String(redisPort), "--save", "", "--appendonly", "no"], {}, "Ready to accept");
+  const p = port + 750;
+  let srv;
+  try {
+    srv = await spawnProcess(process.execPath, ["new_server.js"], { PORT: String(p), REDIS_URL: `redis://127.0.0.1:${redisPort}` }, "Server running on port");
+    const gone = await connectTo(p, "n10r-gone");
+    const searching = next(gone.socket, "quick_search_started");
+    gone.socket.emit("find_match");
+    await searching;
+    gone.socket.close();
+    await sleep(150);
+    const back = await connectTo(p, "n10r-gone", gone.token);
+    const waiting = await connectTo(p, "n10r-waiting");
+    waiting.socket.emit("find_match");
+    assert.deepEqual(await collect(back.socket, "match_found", 500), []);
+    const third = await connectTo(p, "n10r-third");
+    const found = Promise.all([next(waiting.socket, "match_found"), next(third.socket, "match_found")]);
+    third.socket.emit("find_match");
+    const [a, b] = await found;
+    assert.equal(a.roomId, b.roomId);
+  } finally {
+    srv?.kill();
+    redis.kill();
+  }
+});
+
+test("N11: after a game ends, a player who reconnects is still in the room for rematch and chat", async () => {
+  const white = await connectTo(port, "n11-white");
+  const black = await connectTo(port, "n11-black");
+  const created = next(white.socket, "room_created");
+  white.socket.emit("create_room", {});
+  const { roomId } = await created;
+  const started = next(black.socket, "start_game");
+  black.socket.emit("join_room", { roomId });
+  await started;
+  const ended = next(black.socket, "game_ended");
+  white.socket.emit("resign");
+  await ended;
+
+  // white's page reloads or the connection is cut: a new socket, the same player
+  white.socket.close();
+  await sleep(100);
+  const again = io(`http://127.0.0.1:${port}`, { transports: ["websocket"] });
+  sockets.push(again);
+  await next(again, "connect");
+  const rejoined = next(again, "rejoin_game");
+  again.emit("register_player", { playerId: white.id, token: white.token });
+  const view = await rejoined;
+  assert.equal(view.status, "ended");
+  assert.equal(view.color, "white");
+  assert.equal(view.result, "b");
+
+  // chat and the rematch reach the returned player
+  const heard = next(again, "chat_message");
+  black.socket.emit("chat_message", { message: "gg" });
+  assert.equal((await heard).message, "gg");
+  // the finished game is not played on
+  const moves = collect(again, "move", 300);
+  black.socket.emit("move", { from: "e7", to: "e5" });
+  white.socket.emit("move", { from: "e2", to: "e4" });
+  again.emit("move", { from: "e2", to: "e4" });
+  assert.deepEqual(await moves, []);
+
+  const asked = next(again, "rematch_requested");
+  black.socket.emit("request_rematch");
+  assert.equal((await asked).from, "black");
+  const accepted = Promise.all([next(again, "rematch_accepted"), next(black.socket, "rematch_accepted")]);
+  again.emit("request_rematch");
+  const [{ newRoomId }] = await accepted;
+  assert.notEqual(newRoomId, roomId);
+});
+
+// A server with small limits and quick cleanups
+let limitedServer;
+let limitedPort;
+async function limited() {
+  if (!limitedServer) {
+    limitedPort = port + 800;
+    limitedServer = await spawnProcess(
+      process.execPath,
+      ["new_server.js"],
+      {
+        PORT: String(limitedPort),
+        REDIS_URL: "redis://127.0.0.1:1",
+        MAX_ROOMS: "6",
+        ROOM_CREATE_PER_IP: "4",
+        CHAT_HISTORY_LIMIT: "3",
+        MAX_ROOM_MEMBERS: "3",
+        ENDED_ROOM_IDLE_MS: "300",
+        ROOM_SWEEP_MS: "100",
+      },
+      "Server running on port",
+    );
+    after(() => limitedServer.kill());
+  }
+  return limitedPort;
+}
+
+test("N12: chat history is capped, rooms are capped per address and in total, finished rooms are removed", async () => {
+  const p = await limited();
+  const a = await connectTo(p, "n12-a");
+  const b = await connectTo(p, "n12-b");
+  const created = next(a.socket, "room_created");
+  a.socket.emit("create_room", {});
+  const { roomId } = await created;
+  const started = next(b.socket, "start_game");
+  b.socket.emit("join_room", { roomId });
+  await started;
+
+  // chat history
+  for (let i = 1; i <= 5; i++) {
+    const heard = next(b.socket, "chat_message");
+    a.socket.emit("chat_message", { message: `m${i}` });
+    await heard;
+  }
+  const probe = connectTo(p, "n12-reader");
+  const reader = await probe;
+  const watching = next(reader.socket, "rejoin_game");
+  reader.socket.emit("join_room", { roomId });
+  assert.deepEqual((await watching).chatMessages.map((m) => m.message), ["m3", "m4", "m5"]);
+
+  // room members: players and spectators together
+  const crowd = await connectTo(p, "n12-crowd");
+  const full = next(crowd.socket, "error");
+  crowd.socket.emit("join_room", { roomId });
+  assert.equal((await full).code, "room_full");
+
+  // finished rooms stay for a while (rematch) and then go
+  const ended = next(b.socket, "game_ended");
+  a.socket.emit("resign");
+  await ended;
+  const ask = (code) => new Promise((resolve) => reader.socket.emit("probe_room", { roomId: code }, resolve));
+  assert.ok(await ask(roomId));
+  await sleep(700);
+  assert.equal(await ask(roomId), null);
+
+  // creating rooms: per address, 4 so far in this server (a's room above is the first)
+  const maker = await connectTo(p, "n12-maker");
+  let last;
+  for (let i = 0; i < 3; i++) {
+    const made = next(maker.socket, "room_created");
+    maker.socket.emit("create_room", {});
+    last = await made;
+  }
+  assert.ok(last.roomId);
+  const refused = next(maker.socket, "error");
+  maker.socket.emit("create_room", {});
+  const error = await refused;
+  assert.equal(error.code, "rate_limited");
+  assert.match(error.message, /Too many rooms/);
+});
+
+test("N12: when the server holds its limit of rooms a new room is refused with a clear error", async () => {
+  // its own server: the limit counts every room that exists
+  const p = port + 850;
+  const srv = await spawnProcess(process.execPath, ["new_server.js"], { PORT: String(p), REDIS_URL: "redis://127.0.0.1:1", MAX_ROOMS: "2" }, "Server running on port");
+  try {
+    const players = await Promise.all(["n12f-1", "n12f-2", "n12f-3"].map((id) => connectTo(p, id)));
+    for (const { socket } of players.slice(0, 2)) {
+      const made = next(socket, "room_created");
+      socket.emit("create_room", {});
+      await made;
+    }
+    const refused = next(players[2].socket, "error");
+    players[2].socket.emit("create_room", {});
+    const error = await refused;
+    assert.equal(error.code, "server_full");
+    // somebody who already has a room can start over: their old room goes first
+    const again = next(players[0].socket, "room_created");
+    players[0].socket.emit("create_room", {});
+    assert.ok((await again).roomId);
+  } finally {
+    srv.kill();
+  }
+});
+
+/** Sends a project to create_room and resolves with the error message or "created". */
+async function tryProject(customData) {
+  const { socket } = await connectTo(port, `n14-${++games}-${Math.random().toString(36).slice(2, 8)}`);
+  const answer = Promise.race([
+    next(socket, "room_created").then(() => "created"),
+    next(socket, "error").then((e) => e),
+  ]);
+  socket.emit("create_room", { customData });
+  const result = await answer;
+  socket.close();
+  return result;
+}
+
+test("N14/N15: projects with a board, pieces or logic that are too big are refused", async () => {
+  const tooBig = async (customData, pattern) => {
+    const result = await tryProject(customData);
+    assert.equal(result.code, "invalid_setup", JSON.stringify(result));
+    assert.match(result.message, pattern);
+  };
+  // the largest board with letters for its files is fine, one more column is not
+  assert.equal(await tryProject({ ...project({ a1: ["white", "king"] }), cols: 26, rows: 32 }), "created");
+  await tooBig({ ...project({}), cols: 27 }, /columns/);
+  await tooBig({ ...project({}), rows: 33 }, /rows/);
+  await tooBig({ ...project({}), cols: 0 }, /columns/);
+  await tooBig({ ...project({}), gridType: "weird" }, /grid/);
+
+  // pieces: more than the board has squares
+  const crowded = {};
+  for (let x = 0; x < 3; x++) for (let y = 0; y < 3; y++) crowded[`${x},${y}`] = { color: "white", type: "pawn" };
+  await tooBig({ rows: 2, cols: 2, placedPieces: crowded }, /too many pieces/);
+  await tooBig({ ...project({}), placedPieces: { "0,0": 5 } }, /invalid piece/);
+  await tooBig({ ...project({}), placedPieces: { "../../x": { color: "white", type: "pawn" } } }, /square/);
+  const kinds = Array.from({ length: 65 }, (_, i) => ({ type: `k${i}`, name: `k${i}`, moves: [] }));
+  await tooBig({ ...project({}), customPieces: kinds }, /custom pieces/);
+  await tooBig({ ...project({}), customPieces: [{ type: "k", moves: new Array(1001).fill({ kind: "run", x: 0, y: 1 }) }] }, /too many moves/);
+
+  // logic: the number of blocks, how long a chain of blocks is, and nesting of the values in them
+  const blocks = (n) =>
+    Array.from({ length: n }, (_, i) => ({ instanceId: `b${i}`, type: "effect", id: "kill", childId: i + 1 < n ? `b${i + 1}` : undefined, socketValues: {} }));
+  const spread = (n) => Array.from({ length: n }, (_, i) => ({ instanceId: `b${i}`, type: "effect", id: "kill", socketValues: {} }));
+  await tooBig({ ...project({}), customPieces: [{ type: "k", name: "k", logic: spread(201) }] }, /logic blocks/);
+  await tooBig({ ...project({}), customPieces: [{ type: "k", name: "k", logic: blocks(60) }] }, /nested deeper/);
+  let deep = { x: 1 };
+  for (let i = 0; i < 100; i++) deep = { deep };
+  await tooBig({ ...project({}), customPieces: [{ type: "k", name: "k", logic: [{ instanceId: "a", type: "effect", id: "kill", socketValues: deep }] }] }, /too large or too deeply/);
+  await tooBig({ ...project({}), squareLogic: { a1: { logic: spread(201) } } }, /logic blocks/);
+  // a chain that loops back is stopped by the engine, it is not an error of the project
+  const loop = [
+    { instanceId: "t", type: "trigger", id: "on-move", childId: "e", socketValues: {} },
+    { instanceId: "e", type: "effect", id: "kill", childId: "t", socketValues: {} },
+  ];
+  assert.equal(await tryProject({ ...project({ a1: ["white", "king"] }), customPieces: [{ type: "k", name: "k", logic: loop }] }), "created");
+  // a piece with 200 blocks in a chain of 50 is within the limits
+  assert.equal(await tryProject({ ...project({ a1: ["white", "king"] }), customPieces: [{ type: "k", name: "k", logic: blocks(50) }] }), "created");
 });
