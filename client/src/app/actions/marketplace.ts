@@ -3,8 +3,14 @@ import 'server-only';
 import { auth } from "@/auth";
 import { revalidatePath } from "next/cache";
 import { getCreatorProfile } from "@/app/actions/creator";
-import { createNotification } from "./notifications";
+import { headers } from "next/headers";
+import { createNotification, createNotificationsForUsers } from "@/lib/notify";
 import { MarketplaceItem, Review } from "@/lib/marketplace-types";
+import { LIMITS, escapeHtml, isValidRating, isValidPhotoUrl, cleanText, buildSearchKeywords } from "@/lib/marketplace-validation";
+import { snapshotDocument, snapshotPieceSet, snapshotFor } from "@/lib/marketplace-snapshot";
+import { shouldCountView } from "@/lib/view-throttle";
+import { getTrustedClientIp } from "@/lib/ai/clientKey";
+import { rateLimit } from "@/lib/rate-limit";
 import {
   getProject,
   getProjectById,
@@ -31,9 +37,14 @@ import {
   deleteReviewFromItem,
   hasUserReviewed,
   getCreatorMarketplaceItems,
+  getFollowerIds,
   createReport,
+  findPublishedBySource,
+  hasOpenReport,
   searchMarketplaceItems,
 } from "@/db";
+
+const publishing = new Set<string>();
 
 type PublishPayload =
     | { type: 'game'; projectId: string }
@@ -60,6 +71,7 @@ export async function publishToMarketplace(
         let sourceType: MarketplaceItem['sourceType'];
         let sourceId: string;
         let preview_config: MarketplaceItem['preview_config'] = null;
+        let config_data: any = null;
 
         switch (payload.type) {
             case 'game': {
@@ -70,6 +82,7 @@ export async function publishToMarketplace(
                 itemType = 'game';
                 sourceType = 'project';
                 sourceId = payload.projectId;
+                config_data = snapshotDocument(project);
                 preview_config = {
                     rows: project.rows,
                     cols: project.cols,
@@ -93,6 +106,7 @@ export async function publishToMarketplace(
                 itemType = 'board';
                 sourceType = 'board';
                 sourceId = payload.boardId;
+                config_data = snapshotDocument(board as any);
                 preview_config = {
                     rows: (board as any).rows,
                     cols: (board as any).cols,
@@ -117,6 +131,7 @@ export async function publishToMarketplace(
                 itemType = 'pieces';
                 sourceType = 'pieceSet';
                 sourceId = payload.pieceSetId;
+                config_data = snapshotPieceSet(set as any, (pieces || []) as any[]);
                 preview_config = {
                     rows: 0,
                     cols: 0,
@@ -134,37 +149,67 @@ export async function publishToMarketplace(
             }
         }
 
-        const searchKeywords = [
-            ...(meta.title || title || '').toLowerCase().split(/\s+/),
-            ...(meta.description || description || '').toLowerCase().split(/\s+/),
-            creator.handle.toLowerCase(),
-            itemType,
-        ].filter(Boolean);
-
-        const marketplaceId = await createMarketplaceItem({
-            title: meta.title || title,
-            description: meta.description || description || "No description provided.",
-            creator_handle: creator.handle,
-            type: itemType,
-            imageUrl: "",
-            searchKeywords,
-            preview_config,
-            sourceType,
-            sourceId,
-        });
-
-        if (creator.followers?.length > 0) {
-            for (const followerId of creator.followers) {
-                await createNotification(
-                    followerId,
-                    'new_publish',
-                    `${creator.displayName || creator.handle} published "${title}"`,
-                    `/marketplace/${marketplaceId}`,
-                    creator.handle,
-                    creator.photoUrl
-                );
-            }
+        // Names taken from the source are shortened; text typed by the user is validated.
+        let finalTitle = (title || "Untitled").trim().slice(0, LIMITS.title) || "Untitled";
+        let finalDescription = (description || "").trim().slice(0, LIMITS.description);
+        if (meta.title !== undefined && meta.title !== null && String(meta.title).trim() !== '') {
+            const t = cleanText(meta.title, LIMITS.title, 1);
+            if (!t) return { success: false, error: `Title must be at most ${LIMITS.title} characters.` };
+            finalTitle = t;
         }
+        if (meta.description !== undefined && meta.description !== null && String(meta.description).trim() !== '') {
+            const d = cleanText(meta.description, LIMITS.description);
+            if (d === null) return { success: false, error: `Description must be at most ${LIMITS.description} characters.` };
+            finalDescription = d;
+        }
+
+        const searchKeywords = buildSearchKeywords([
+            finalTitle,
+            finalDescription,
+            creator.handle,
+            itemType,
+        ]);
+
+        // The same source cannot be published twice (double clicks, repeated requests): delete
+        // or edit the existing listing instead. `publishing` closes the gap between the check
+        // and the insert for concurrent requests on this server instance.
+        const publishKey = `${userId}:${sourceType}:${sourceId}`;
+        if (publishing.has(publishKey)) {
+            return { success: false, error: "This is already being published." };
+        }
+        publishing.add(publishKey);
+        let marketplaceId: string;
+        try {
+            if (await findPublishedBySource(creator.handle, sourceType!, sourceId)) {
+                return { success: false, error: "You have already published this. Edit or delete the existing listing first." };
+            }
+            marketplaceId = await createMarketplaceItem({
+                title: finalTitle,
+                description: finalDescription || "No description provided.",
+                creator_handle: creator.handle,
+                type: itemType,
+                imageUrl: "",
+                searchKeywords,
+                preview_config,
+                config_data,
+                sourceType,
+                sourceId,
+            });
+        } finally {
+            publishing.delete(publishKey);
+        }
+
+        // config_data (above) is the snapshot of the source at publish time (without the owner's
+        // user id): later edits or deletion of the source never change what is published.
+        const followerIds = await getFollowerIds(userId);
+        await createNotificationsForUsers(
+            followerIds,
+            'new_publish',
+            `${creator.displayName || creator.handle} published "${finalTitle}"`,
+            `/marketplace/${marketplaceId}`,
+            creator.handle,
+            creator.photoUrl
+        );
 
         revalidatePath('/marketplace');
         revalidatePath(`/u/${creator.handle}`);
@@ -182,7 +227,17 @@ export async function publishProjectCmd(projectId: string) {
 }
 
 export async function incrementView(marketplaceId: string) {
+    if (typeof marketplaceId !== 'string' || marketplaceId.length > 64) return;
     try {
+        // Count a view at most once per viewer (user, else client address) and item per window.
+        const session = await auth();
+        let viewer = session?.user?.id ? `u:${session.user.id}` : '';
+        if (!viewer) {
+            const h = await headers();
+            const ip = getTrustedClientIp((name) => h.get(name));
+            viewer = `ip:${ip}`;
+        }
+        if (!shouldCountView(viewer, marketplaceId)) return;
         await incrementViewDb(marketplaceId);
     } catch (error) {
         console.error("Error incrementing view:", error);
@@ -193,17 +248,22 @@ export async function submitReview(marketplaceId: string, rating: number, text: 
     const session = await auth();
     const userId = session?.user?.id;
     if (!userId) return { success: false, error: "Unauthorized" };
-    if (rating < 1 || rating > 5) return { success: false, error: "Invalid rating" };
-    if (!text.trim() || text.length > 2000) return { success: false, error: "Review text must be 1-2000 characters." };
+    if (!isValidRating(rating)) return { success: false, error: "Invalid rating" };
+    const reviewText = cleanText(text, LIMITS.reviewText, 1);
+    if (!reviewText) return { success: false, error: `Review text must be 1-${LIMITS.reviewText} characters.` };
 
     try {
         const item = await getMarketplaceItem(marketplaceId);
         if (!item) return { success: false, error: "Item not found" };
 
+        const creator = await getCreatorProfile(userId);
+        if (creator && sameHandle(item.creator_handle, creator.handle)) {
+            return { success: false, error: "You cannot review your own item." };
+        }
+
         const existing = await hasUserReviewed(marketplaceId, userId);
         if (existing) return { success: false, error: "You have already reviewed this item." };
 
-        const creator = await getCreatorProfile(userId);
         const displayName = creator?.displayName || creator?.handle || 'Anonymous';
 
         await addReview(marketplaceId, {
@@ -211,7 +271,7 @@ export async function submitReview(marketplaceId: string, rating: number, text: 
             creatorHandle: creator?.handle,
             displayName,
             rating,
-            text: text.trim(),
+            text: reviewText,
         });
 
         if (item.creator_handle) {
@@ -232,9 +292,17 @@ export async function submitReview(marketplaceId: string, rating: number, text: 
         revalidatePath(`/marketplace/${marketplaceId}`);
         return { success: true };
     } catch (error) {
+        if (error instanceof Error && error.message === "ALREADY_REVIEWED") {
+            return { success: false, error: "You have already reviewed this item." };
+        }
         console.error("Error submitting review:", error);
         return { success: false, error: "Failed to submit review." };
     }
+}
+
+function sameHandle(a?: string | null, b?: string | null): boolean {
+    if (!a || !b) return false;
+    return a.replace(/^@/, '').toLowerCase() === b.replace(/^@/, '').toLowerCase();
 }
 
 async function getCreatorProfileByHandleFromDB(handle: string) {
@@ -291,21 +359,24 @@ async function resolveConfigData(item: MarketplaceItem): Promise<any | null> {
     if (item.config_data) return item.config_data;
     if (!item.sourceId) return null;
 
+    // Items published before snapshots existed still read their live source (read-only); the owner
+    // id is stripped from what is returned.
+
     if (item.sourceType === 'project' || item.type === 'game') {
         const doc = await getProjectById(item.sourceId);
         if (!doc) return null;
-        return doc;
+        return snapshotFor('project', doc);
     }
     if (item.sourceType === 'board') {
         const doc = await getBoardById(item.sourceId);
         if (!doc) return null;
-        return doc;
+        return snapshotFor('board', doc as any);
     }
     if (item.sourceType === 'pieceSet') {
         const setDoc = await getPieceSetById(item.sourceId);
         if (!setDoc) return null;
         const pieces = await getSetPieces(item.sourceId, setDoc.userId);
-        return { set: setDoc, pieces };
+        return snapshotFor('pieceSet', { set: setDoc, pieces });
     }
     return null;
 }
@@ -314,9 +385,12 @@ export async function forkMarketplaceItem(marketplaceId: string) {
     const session = await auth();
     const userId = session?.user?.id;
     if (!userId) return { success: false, error: "Unauthorized" };
+    if (!rateLimit(`fork:user:${userId}`, 30, 60 * 60 * 1000)) {
+        return { success: false, error: "Too many forks. Please try again later." };
+    }
 
     try {
-        let item = await getMarketplaceItem(marketplaceId);
+        let item = await getMarketplaceItem(marketplaceId, { withConfig: true });
 
         if (!item) {
             const { SEED_MARKETPLACE_ITEMS } = await import('@/lib/marketplace-seed');
@@ -382,6 +456,7 @@ export async function forkMarketplaceItem(marketplaceId: string) {
                     activeSquares,
                     placedPieces,
                     squareLogic,
+                    customPieces: (projectData.customPieces || []).map((p: any) => ({ ...p, userId })),
                     createdAt: new Date(),
                     updatedAt: new Date(),
                 };
@@ -461,7 +536,7 @@ export async function forkMarketplaceItem(marketplaceId: string) {
 
 export async function getMarketplaceProjectAction(marketplaceId: string) {
     try {
-        let item = await getMarketplaceItem(marketplaceId);
+        let item = await getMarketplaceItem(marketplaceId, { withConfig: true });
         if (!item) {
             const { SEED_MARKETPLACE_ITEMS } = await import('@/lib/marketplace-seed');
             item = SEED_MARKETPLACE_ITEMS.find(i => i.id === marketplaceId) as any;
@@ -484,11 +559,23 @@ export async function reportMarketplaceItem(
     const session = await auth();
     const userId = session?.user?.id;
     if (!userId) return { success: false, error: "Unauthorized" };
-    if (!reason) return { success: false, error: "Reason required" };
+    const cleanReason = cleanText(reason, LIMITS.reportReason, 1);
+    if (!cleanReason) return { success: false, error: "Reason required" };
+    const cleanDetails = cleanText(details ?? '', LIMITS.reportDetails);
+    if (cleanDetails === null) return { success: false, error: `Details can be at most ${LIMITS.reportDetails} characters.` };
+
+    if (!rateLimit(`report:user:${userId}`, 5, 60 * 60 * 1000)) {
+        return { success: false, error: "Too many reports. Please try again later." };
+    }
 
     try {
         const item = await getMarketplaceItem(marketplaceId);
         if (!item) return { success: false, error: "Item not found" };
+
+        // One open report per user and item (a repeat would only spam the admin mailbox).
+        if (await hasOpenReport(userId, marketplaceId)) {
+            return { success: false, error: "You have already reported this item." };
+        }
 
         const reporter = await getCreatorProfile(userId);
         const reporterEmail = session?.user?.email || '';
@@ -508,8 +595,8 @@ export async function reportMarketplaceItem(
             reporterUserId: userId,
             reporterHandle: reporter?.handle || '',
             reporterEmail,
-            reason,
-            details: details.trim(),
+            reason: cleanReason,
+            details: cleanDetails,
         });
 
         const { Resend } = await import('resend');
@@ -517,19 +604,19 @@ export async function reportMarketplaceItem(
         await resend.emails.send({
             from: 'Marketplace Reports <onboarding@resend.dev>',
             to: ['lasse.secaccbs@gmail.com'],
-            subject: `New Marketplace Report: ${item.title || 'Untitled'}`,
+            subject: `New Marketplace Report: ${(item.title || 'Untitled').replace(/[\r\n]+/g, ' ').slice(0, 150)}`,
             html: `
                 <div style="font-family: sans-serif; padding: 20px; color: #333; line-height: 1.6;">
                     <h2 style="color: #ef4444;">New Marketplace Report</h2>
                     <table style="width: 100%; border-collapse: collapse; margin: 16px 0;">
-                        <tr><td style="padding: 6px 0; color: #666; font-weight: 600;">Item</td><td style="padding: 6px 0;">${item.title || 'Untitled'}</td></tr>
-                        <tr><td style="padding: 6px 0; color: #666; font-weight: 600;">Creator</td><td style="padding: 6px 0;">${item.creator_handle || '—'}</td></tr>
-                        <tr><td style="padding: 6px 0; color: #666; font-weight: 600;">Reporter</td><td style="padding: 6px 0;">${reporter?.handle || userId} (${reporterEmail})</td></tr>
-                        <tr><td style="padding: 6px 0; color: #666; font-weight: 600;">Reason</td><td style="padding: 6px 0;">${reason}</td></tr>
+                        <tr><td style="padding: 6px 0; color: #666; font-weight: 600;">Item</td><td style="padding: 6px 0;">${escapeHtml(item.title || 'Untitled')}</td></tr>
+                        <tr><td style="padding: 6px 0; color: #666; font-weight: 600;">Creator</td><td style="padding: 6px 0;">${escapeHtml(item.creator_handle || '—')}</td></tr>
+                        <tr><td style="padding: 6px 0; color: #666; font-weight: 600;">Reporter</td><td style="padding: 6px 0;">${escapeHtml(reporter?.handle || userId)} (${escapeHtml(reporterEmail)})</td></tr>
+                        <tr><td style="padding: 6px 0; color: #666; font-weight: 600;">Reason</td><td style="padding: 6px 0;">${escapeHtml(cleanReason)}</td></tr>
                     </table>
-                    ${details.trim() ? `<div style="background: #fef2f2; padding: 15px; border-radius: 8px; border-left: 4px solid #ef4444; margin-top: 8px;"><strong>Details:</strong><br/>${details.trim()}</div>` : ''}
+                    ${cleanDetails ? `<div style="background: #fef2f2; padding: 15px; border-radius: 8px; border-left: 4px solid #ef4444; margin-top: 8px;"><strong>Details:</strong><br/>${escapeHtml(cleanDetails).replace(/\n/g, '<br/>')}</div>` : ''}
                     <p style="margin-top: 20px; font-size: 0.8em; color: #666;">
-                        Marketplace ID: ${marketplaceId}<br/>
+                        Marketplace ID: ${escapeHtml(marketplaceId)}<br/>
                         View in admin dashboard to take action.
                     </p>
                 </div>
@@ -560,11 +647,23 @@ export async function updateMarketplaceItem(
             return { success: false, error: "You can only edit your own items" };
         }
 
-        if (updates.title !== undefined && !updates.title.trim()) {
-            return { success: false, error: "Title cannot be empty" };
+        const clean: { title?: string; description?: string; imageUrl?: string } = {};
+        if (updates?.title !== undefined) {
+            const t = cleanText(updates.title, LIMITS.title, 1);
+            if (!t) return { success: false, error: `Title must be 1-${LIMITS.title} characters.` };
+            clean.title = t;
+        }
+        if (updates?.description !== undefined) {
+            const d = cleanText(updates.description, LIMITS.description);
+            if (d === null) return { success: false, error: `Description must be at most ${LIMITS.description} characters.` };
+            clean.description = d;
+        }
+        if (updates?.imageUrl !== undefined) {
+            if (!isValidPhotoUrl(updates.imageUrl)) return { success: false, error: "Image must be a valid http(s) URL." };
+            clean.imageUrl = updates.imageUrl;
         }
 
-        await updateMI(marketplaceId, updates);
+        await updateMI(marketplaceId, clean);
         revalidatePath('/marketplace');
         revalidatePath('/creator');
         return { success: true };

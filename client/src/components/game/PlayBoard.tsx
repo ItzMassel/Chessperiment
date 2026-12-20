@@ -17,11 +17,17 @@ import AskUserBubble from '@/components/game/AskUserBubble';
 import { LogicRunner } from '@/engine/logic/LogicRunner';
 import HexPlayBoardRenderer from '@/components/game/HexPlayBoardRenderer';
 import { Project } from '@/types/Project';
-import { useRouter } from 'next/navigation';
+import { useRouter } from '@/i18n/navigation';
+import { useTranslations } from 'next-intl';
 import { toast } from 'sonner';
-import { useSocket, useSocketConnection } from '@/context/SocketContext';
+import { useSocket } from '@/context/SocketContext';
+import {
+    createPieceFromData, findCustomPieceDefinition, samePieceView,
+    startHistory, recordMove, viewAt, boardAt, withoutLastMove, isViewingLive, type PlayHistory,
+    applyIncomingMove, getPromotionChoices, needsPromotionChoice, getOutcome, describeGameEnded,
+    type Outcome, type PromotionChoice,
+} from '@/components/game/playLogic';
 
-import { useSession } from 'next-auth/react';
 import EngineToggleCard from '@/components/editor/EngineToggleCard';
 
 // Draggable Piece Component
@@ -42,7 +48,7 @@ const DraggablePiece = React.memo(({ piece, size, amIAtTurn }: { piece: Piece; s
                 ref={setNodeRef}
                 style={style}
                 {...(amIAtTurn ? { ...attributes, ...listeners } : {})}
-                className={`cursor-${amIAtTurn ? 'grab' : 'default'} ${isDragging ? 'opacity-0' : 'opacity-100'} relative z-20 w-full h-full flex items-center justify-center`}
+                className={`${amIAtTurn ? 'cursor-grab touch-none' : 'cursor-default'} ${isDragging ? 'opacity-0' : 'opacity-100'} relative z-20 w-full h-full flex items-center justify-center`}
             >
                 <PieceRenderer
                     type={piece.type}
@@ -59,7 +65,7 @@ const DraggablePiece = React.memo(({ piece, size, amIAtTurn }: { piece: Piece; s
         console.error("Piece render error:", e);
         return null;
     }
-}, (prev, next) => prev.piece.id === next.piece.id && prev.piece.position === next.piece.position && prev.amIAtTurn === next.amIAtTurn);
+}, (prev, next) => samePieceView(prev.piece, next.piece) && prev.amIAtTurn === next.amIAtTurn && prev.size === next.size);
 
 // Helper to render a human-readable summary of move rules
 const VAR_LABELS: Record<string, string> = {
@@ -252,47 +258,14 @@ interface PlayBoardProps {
     mode?: 'online' | 'local';
     isMarketplace?: boolean;
     initialBoardState?: any;
+    /** Leaves the page the board is on (a room page has its own way out). Used by the back button. */
+    onLeave?: () => void;
 }
 
-// Helper to create piece instance
-function createPieceFromData(id: string, type: string, color: string, position: string, customPieces: any[]): Piece {
-    // Look up by both name AND id (since placedPieces stores either)
-    const customProto = customPieces.find(cp => cp.name === type || cp.id === type);
-    let newPiece: Piece;
-
-    if (customProto) {
-        // Handle both 'rules' (Piece.ts) and 'moves' (Firestore) naming conventions
-        const rules = customProto.rules || customProto.moves || [];
-        const logic = customProto.logic || [];
-
-        newPiece = Piece.create(
-            id,
-            type,
-            color as any,
-            position as any,
-            rules,
-            logic
-        );
-        // The project lists the variables' names. The piece needs an object of values: values set on
-        // the list itself would be lost as soon as the board is saved to the move history.
-        const declared: any[] = (customProto as any).variables || [];
-        (newPiece as any).variables = Object.fromEntries(declared.map(v => [v.name || v.id, 0]));
-        (newPiece as any).isCustom = true;
-        (newPiece as any).pixelsWhite = customProto.pixelsWhite;
-        (newPiece as any).pixelsBlack = customProto.pixelsBlack;
-        (newPiece as any).image = color === 'white' ? customProto.imageWhite : customProto.imageBlack;
-    } else {
-        newPiece = Piece.create(id, type, color as any, position as any);
-    }
-    return newPiece;
-}
-
-export default function PlayBoard({ project, projectId, roomId, mode, isMarketplace, initialBoardState }: PlayBoardProps) {
-    console.log("[CODE-VERSION] PlayBoard online-stripped v2 — pendingHistory removed, all gates stripped, no optimistic updates");
+export default function PlayBoard({ project, projectId, roomId, mode, isMarketplace, initialBoardState, onLeave }: PlayBoardProps) {
+    const t = useTranslations('PlayBoard');
     const router = useRouter();
     const socket = useSocket();
-    const isConnected = useSocketConnection();
-    const { data: session } = useSession();
 
     // Use local state for project to allow hydration from socket
     const [activeProject, setActiveProject] = useState<Project | null>(project);
@@ -319,13 +292,21 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
     const [myColor, setMyColor] = useState<"white" | "black" | null>(null);
     const [isOnline, setIsOnline] = useState(mode !== 'local'); // Default to online unless explicitly local
     const [waitingForOpponent, setWaitingForOpponent] = useState(isOnline);
-    const [pendingHistory, setPendingHistory] = useState<string[] | null>(null);
     const [serverBoardState, setServerBoardState] = useState<any>(null);
 
     // History State
     const [moveHistory, setMoveHistory] = useState<string[]>([]);
-    const [historySnapshots, setHistorySnapshots] = useState<Record<string, Piece | null>[]>([]);
-    const [viewIndex, setViewIndex] = useState(0);
+    // One board per position. `game` always holds the live position; looking at an older
+    // one only changes what `board` shows, so a move of the opponent still lands on the live game.
+    const [history, setHistory] = useState<PlayHistory>({ boards: [], viewIndex: 0 });
+    const historyRef = useRef<PlayHistory>(history);
+    const commitHistory = useCallback((next: PlayHistory) => {
+        historyRef.current = next;
+        setHistory(next);
+    }, []);
+    const historySnapshots = history.boards;
+    const viewIndex = history.viewIndex;
+    const isLiveView = viewIndex === historySnapshots.length - 1;
     const [copySuccess, setCopySuccess] = useState(false);
 
     // Engine toggle state (local play only)
@@ -335,6 +316,8 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
     // Game-over state
     const [gameOver, setGameOver] = useState(false);
     const [gameResultMessage, setGameResultMessage] = useState<string | null>(null);
+    // A pawn has reached the last row: the player picks the piece it becomes
+    const [pendingPromotion, setPendingPromotion] = useState<{ from: Square; to: Square } | null>(null);
 
     const sensors = useSensors(
         useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
@@ -346,13 +329,14 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
     const myColorRef = useRef<"white" | "black" | null>(null);
     const gameRef = useRef<Game | null>(null);
     const boardRef = useRef<BoardClass | null>(null);
+    const activeProjectRef = useRef<Project | null>(project);
 
     useEffect(() => {
         if (project) {
-            console.log("[PlayBoard] Project prop changed/received:", project.id);
             setActiveProject(project);
         }
     }, [project]);
+    activeProjectRef.current = activeProject;
 
     // -- Helpers --
     const isHex = activeProject?.gridType === 'hex';
@@ -477,96 +461,104 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
             setBoard(newGame.getBoard());
             boardRef.current = newGame.getBoard();
 
-            const initialSnapshot = JSON.parse(JSON.stringify(newGame.getBoard().getSquares()));
-            setHistorySnapshots([initialSnapshot]);
+            // The position that is shown starts as the live one again. (A rejoin used to keep an old
+            // view index next to the new one-entry history, which blocked every move.)
+            commitHistory(startHistory(newGame.getBoard()));
+            setSelectedSquare(null);
+            setPendingPromotion(null);
 
-            // Only clear local move history if the project ID has changed or we have no moves yet
-            if (initializedProjectIdRef.current !== activeProject.id || moveHistory.length === 0) {
+            // Online, the server's move list is the one that counts (see rejoin_game)
+            if (!isOnline && (initializedProjectIdRef.current !== activeProject.id || moveHistory.length === 0)) {
                 setMoveHistory(activeProject.history || []);
-                setViewIndex(activeProject.history ? activeProject.history.length : 0);
-                initializedProjectIdRef.current = activeProject.id || null;
             }
+            initializedProjectIdRef.current = activeProject.id || null;
 
             setLogs([{ msg: 'Game Initialized', type: 'info' }]);
 
         } catch (err) {
             console.error("[PlayBoard] Initialization error:", err);
-            toast.error("Failed to load game");
+            toast.error(t('loadFailed'));
         }
     }, [activeProject, serverBoardState]);
 
-    // Socket Connection
+    // Socket Connection. The player is registered by lib/socket.ts as soon as the socket connects
+    // (before anything emitted here), so only the room has to be joined. It is joined again after
+    // every reconnect, but not when the page merely regains focus.
     useEffect(() => {
-        if (!isOnline || !roomId) { console.log("[REGISTER-EFFECT] Skipped — isOnline:", isOnline, "roomId:", roomId); return; }
-        if (!socket || !isConnected) { console.log("[REGISTER-EFFECT] Skipped — socket:", !!socket, "isConnected:", isConnected); return; }
+        if (!isOnline || !roomId || !socket) return;
 
         const register = () => {
-            let pId = localStorage.getItem("chess_player_id");
-            if (!pId && session?.user?.id) {
-                pId = session.user.id;
-                localStorage.setItem("chess_player_id", pId);
-            }
-            if (!pId) {
-                pId = Math.random().toString(36).substring(2, 15);
-                localStorage.setItem("chess_player_id", pId);
-            }
-            console.log("[REGISTER] Player:", pId, "room:", roomId, "sessionUser:", session?.user?.id);
-            socket.emit("register_player", { playerId: pId });
+            const pId = localStorage.getItem("chess_player_id") || undefined;
             socket.emit("join_room", { roomId, pId });
         };
 
-        console.log("[REGISTER-EFFECT] Running register(). deps — socket:", !!socket, "isOnline:", isOnline, "roomId:", roomId, "session:", !!session);
-        register();
+        if (socket.connected) register();
         socket.on("connect", register);
 
         return () => {
             socket.off("connect", register);
         };
-    }, [socket, isOnline, roomId, session]);
+    }, [socket, isOnline, roomId]);
 
-    // Diagnostic: log every board state change
-    useEffect(() => {
-        if (!board) return;
-        const squares = board.getSquares();
-        const entries = Object.entries(squares).filter(([_, p]) => p);
-        const sample = entries.slice(0, 6).map(([sq, p]: [string, any]) => `${sq}:${p?.color?.charAt(0)}${p?.type?.charAt(0)}`).join(' ');
-        console.log(`[BOARD-CHANGED] pieces=${entries.length} sample=${sample}`);
-        const stack = new Error().stack?.split('\n').slice(2, 7).map(s => s.trim()).join('\n    ');
-        console.log(`[BOARD-CHANGED] stack:\n    ${stack}`);
-    }, [board]);
+    // -- Result of the game --
+    const addLog = useCallback((msg: string, type: 'info' | 'move' | 'effect' = 'info') => {
+        setLogs(prev => [{ msg, type }, ...prev].slice(0, 50));
+    }, []);
 
-    // Pending History Processing
-    useEffect(() => {
-        if (!pendingHistory || !game) return;
+    const colorName = useCallback((c: 'white' | 'black') => t(c), [t]);
 
-        console.log("Replaying history:", pendingHistory);
-
-        // Replay history
-        const newMoves: string[] = [];
-        const newSnapshots = [historySnapshots[0] || JSON.parse(JSON.stringify(game.getBoard().getSquares()))];
-
-        for (const moveStr of pendingHistory) {
-            const parts = moveStr.split(' -> ');
-            if (parts.length === 2) {
-                const from = parts[0] as Square;
-                const to = parts[1] as Square;
-                if (game.makeMove(from, to)) {
-                    newMoves.push(moveStr);
-                    newSnapshots.push(JSON.parse(JSON.stringify(game.getBoard().getSquares())));
-                }
-            }
+    const describeOutcome = useCallback((outcome: Outcome): string => {
+        switch (outcome.kind) {
+            case 'checkmate': return t('checkmate', { winner: colorName(outcome.winner) });
+            case 'stalemate': return t('stalemate');
+            case 'draw':
+                return outcome.reason === 'insufficient-material' ? t('drawInsufficientMaterial')
+                    : outcome.reason === 'threefold-repetition' ? t('drawThreefoldRepetition')
+                    : outcome.reason === 'fifty-move' ? t('drawFiftyMove')
+                    : outcome.reason === 'no-kings' ? t('drawNoKings')
+                    : t('draw');
+            case 'king-lost':
+                return outcome.winner ? t('kingLost', { winner: colorName(outcome.winner) }) : t('kingLostBoth');
+            default: return t('gameOver');
         }
+    }, [t, colorName]);
 
-        setHistorySnapshots(newSnapshots);
-        setMoveHistory(newMoves);
-        setViewIndex(newSnapshots.length - 1);
+    // Shows the result once a move or an answer has ended the game. Returns whether it has ended.
+    const announceOutcome = useCallback((currentGame: Game, serverStatus?: string): boolean => {
+        const outcome = getOutcome(currentGame, serverStatus);
+        if (!outcome) return false;
+        const text = describeOutcome(outcome);
+        if (outcome.kind === 'ended') {
+            // The server declared the game ended but the local engine disagrees: the server is the authority
+            setGameResultMessage(prev => prev ?? text);
+        } else {
+            setGameResultMessage(text);
+        }
+        setGameOver(true);
+        setPendingPromotion(null);
+        addLog(text, 'effect');
+        return true;
+    }, [describeOutcome, addLog]);
 
-        const newBoard = game.getBoard().clone();
-        setBoard(newBoard);
-        boardRef.current = newBoard;
-        setPendingHistory(null);
-
-    }, [pendingHistory, game]); // historySnapshots[0] assumed stable or handled
+    // The server ended the game (resigned, left, checkmate...)
+    const showGameEnd = useCallback((data: { result?: string; reason?: string } | null | undefined) => {
+        const end = describeGameEnded(data, myColorRef.current);
+        const headline = end.result === 'win' ? t('youWon')
+            : end.result === 'loss' ? t('youLost')
+            : end.result === 'draw' ? t('draw')
+            : t('gameEnded');
+        const detail = end.reason === 'resigned' ? t('reasonResigned')
+            : end.reason === 'checkmate' ? t('reasonCheckmate')
+            : end.reason === 'stalemate' ? t('reasonStalemate')
+            : end.reason === 'custom' ? t('reasonCustom')
+            : '';
+        const text = detail ? `${headline} ${detail}` : headline;
+        setGameResultMessage(prev => prev ?? text);
+        setGameOver(true);
+        setWaitingForOpponent(false);
+        setPendingPromotion(null);
+        addLog(text, 'effect');
+    }, [t, addLog]);
 
     // Socket Event Handlers
     useEffect(() => {
@@ -581,33 +573,28 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
         };
 
         const onRoomCreated = (data: any) => {
-            console.log("[Socket] Room created:", data);
             setMyColor(data.color);
+            myColorRef.current = data.color;
             setWaitingForOpponent(true);
         };
 
         const onJoinedRoom = (data: any) => {
             showOpenAsks(data.asks);
-            console.log("[Socket] Joined room:", { hasBoardState: !!(data.boardState?.squares) });
             setMyColor(data.color);
             myColorRef.current = data.color;
             setWaitingForOpponent(true);
             if (data.boardState && data.boardState.squares) {
-                console.log("[JOINED_ROOM] Captured server boardState");
                 setServerBoardState(data.boardState);
             }
             if (data.customData) {
-                console.log("[Socket] Received custom data from joined room");
                 setActiveProject(data.customData);
             }
         };
 
         const onStartGame = (data: any) => {
-            console.log("[Socket] Game started!", { hasBoardState: !!(data.boardState?.squares) });
             setWaitingForOpponent(false);
-            toast.success("Game Started!");
+            toast.success(t('gameStarted'));
             if (data.boardState && data.boardState.squares) {
-                console.log("[START_GAME] Captured server boardState");
                 setServerBoardState(data.boardState);
             }
             if (data.customData) {
@@ -617,95 +604,72 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
 
         const onRejoinGame = (data: any) => {
             showOpenAsks(data.asks);
-            console.log("[REJOIN] Received:", { color: data.color, status: data.status, historyLen: data.history?.length, hasCustomData: !!data.customData, hasBoardState: !!(data.boardState?.squares) });
             const colorMap: any = { 'white': 'white', 'black': 'black' };
             const resolvedColor = colorMap[data.color] || null;
             setMyColor(resolvedColor);
             myColorRef.current = resolvedColor;
 
             if (data.status === 'playing') setWaitingForOpponent(false);
+            if (data.status === 'ended') showGameEnd(data);
+            // The engine is rebuilt from the server's board; the history and the view restart with it
             if (data.boardState && data.boardState.squares) {
-                console.log("[REJOIN] Captured server boardState — engine will sync from this");
                 setServerBoardState(data.boardState);
             }
             if (data.customData) {
-                console.log("[REJOIN] Setting activeProject from rejoin customData");
                 setActiveProject(data.customData);
             }
             if (data.history && data.history.length > 0) {
-                console.log("[REJOIN] Setting moveHistory directly (NO pendingHistory)");
                 setMoveHistory(data.history);
             }
         };
 
         const onRoomNotFound = (data: any) => {
-            console.log("[Socket] Room not found:", data.roomId);
             // If we have active project data, we should CREATE the room instead
-            if (activeProject && roomId) {
-                console.log("[Socket] Creating room with custom data for:", roomId);
+            const projectData = activeProjectRef.current;
+            if (projectData && roomId) {
                 socket.emit("create_room", {
                     roomId: roomId,
-                    customData: activeProject,
+                    customData: projectData,
                     isCustom: true
                 });
             } else {
-                console.warn("[Socket] Cannot create room: missing project data");
-                toast.error("Room not found and no game data available to create it.");
-            }
-        };
-
-        // Shows the result once a move or an answer has ended the game
-        const announceStatus = (currentGame: Game, serverStatus?: string) => {
-            const status = currentGame.getGameStatus();
-            if (status === 'checkmate') {
-                const loser = currentGame.getTurn();
-                const winner = loser === 'white' ? 'Black' : 'White';
-                setGameResultMessage(prev => prev ?? `Checkmate! ${winner} wins!`);
-                setGameOver(true);
-                addLog(`[CHECKMATE] ${winner} wins!`, 'effect');
-            } else if (status === 'stalemate') {
-                setGameResultMessage(prev => prev ?? 'Stalemate! Draw!');
-                setGameOver(true);
-                addLog(`[STALEMATE] Draw!`, 'effect');
-            } else if (serverStatus === 'ended') {
-                // Server declared game ended but local engine disagrees.
-                // Use server as authority in case of desync.
-                setGameResultMessage(prev => prev ?? 'Game Over!');
-                setGameOver(true);
-                addLog('[GAME OVER] Server ended the game', 'effect');
+                toast.error(t('roomNotFound'));
             }
         };
 
         const onMove = (data: any) => {
             const currentGame = gameRef.current;
             if (!currentGame) {
-                console.log('[ONMOVE] No engine yet, buffering via serverBoardState');
+                // No engine yet: it is built from the board the server sends
                 if (data.boardState && data.boardState.squares) setServerBoardState(data.boardState);
                 return;
             }
+            if (!data.from || !data.to) return;
 
-            lastLocalMoveRef.current = null;
-            console.log('[ONMOVE] Applying move:', { from: data.from, to: data.to });
-
-            if (data.from && data.to) {
-                const success = currentGame.forceMove(data.from, data.to);
-                if (success) {
-                    const moveDesc = data.san || `${data.from} -> ${data.to}`;
-                    addLog(`Opponent: ${moveDesc}`, 'move');
-                    new Audio('/sounds/move-self.mp3').play().catch(() => { });
-
-                    const snapshot = JSON.parse(JSON.stringify(currentGame.getBoard().getSquares()));
-                    setHistorySnapshots(prev => [...prev, snapshot]);
-                    setMoveHistory(prev => [...prev, moveDesc]);
-                    setViewIndex(prev => prev + 1);
-
-                    const newBoard = currentGame.getBoard().clone();
-                    setBoard(newBoard);
-                    boardRef.current = newBoard;
-
-                    announceStatus(currentGame, data.gameStatus);
-                }
+            // The move belongs to the live game, whatever position is being looked at right now
+            if (!applyIncomingMove(currentGame, data)) {
+                // This engine disagrees with the server: take the server's board
+                if (data.boardState?.squares) setServerBoardState(data.boardState);
+                return;
             }
+
+            // The server sends every move to both players; `turn` is the side to move afterwards
+            const mover = data.turn === 'w' ? 'black' : data.turn === 'b' ? 'white' : null;
+            const moveDesc = data.san || `${data.from} -> ${data.to}`;
+            addLog(`${mover && mover === myColorRef.current ? t('yourMove') : t('opponentMove')}: ${moveDesc}`, 'move');
+            new Audio('/sounds/move-self.mp3').play().catch(() => { });
+
+            commitHistory(recordMove(historyRef.current, currentGame.getBoard()));
+            setMoveHistory(prev => [...prev, moveDesc]);
+            setPendingPromotion(null);
+            // Somebody who is looking at an older position keeps looking at it
+            if (isViewingLive(historyRef.current)) {
+                const liveCopy = currentGame.getBoard().clone();
+                setBoard(liveCopy);
+                boardRef.current = liveCopy;
+            }
+
+            announceOutcome(currentGame, data.gameStatus);
         };
 
         const onAskAnswered = (data: any) => {
@@ -715,15 +679,37 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
                 // Joined after the question was asked: take the server's board instead
                 if (data.boardState?.squares) setServerBoardState(data.boardState);
                 if (data.gameStatus === 'ended') {
-                    setGameResultMessage(prev => prev ?? 'Game Over!');
+                    setGameResultMessage(prev => prev ?? t('gameOver'));
                     setGameOver(true);
                 }
                 return;
             }
-            const newBoard = currentGame.getBoard().clone();
-            setBoard(newBoard);
-            boardRef.current = newBoard;
-            announceStatus(currentGame, data.gameStatus);
+            // What the answer set going changed the live position: the latest entry of the history
+            const live = currentGame.getBoard();
+            const h = historyRef.current;
+            const boards = [...h.boards];
+            boards[boards.length - 1] = live.clone();
+            commitHistory({ ...h, boards });
+            if (isViewingLive(historyRef.current)) {
+                const liveCopy = live.clone();
+                setBoard(liveCopy);
+                boardRef.current = liveCopy;
+            }
+            announceOutcome(currentGame, data.gameStatus);
+        };
+
+        const onGameEnded = (data: any) => {
+            showGameEnd(data);
+            new Audio('/sounds/game-end.mp3').play().catch(() => { });
+        };
+
+        const onOpponentDisconnected = () => {
+            toast.info(t('opponentDisconnected'));
+        };
+
+        const onError = (data: any) => {
+            console.warn("[Socket] Server error:", data?.message);
+            toast.error(data?.message || t('invalidMove'));
         };
 
         socket.on("room_created", onRoomCreated);
@@ -733,10 +719,9 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
         socket.on("room_not_found", onRoomNotFound);
         socket.on("move", onMove);
         socket.on("ask_answered", onAskAnswered);
-        socket.on("error", (data: any) => {
-            console.warn("[Socket] Server error:", data.message);
-            toast.error(data.message || "Invalid move");
-        });
+        socket.on("game_ended", onGameEnded);
+        socket.on("opp_disconnected", onOpponentDisconnected);
+        socket.on("error", onError);
 
         return () => {
             socket.off("room_created", onRoomCreated);
@@ -746,9 +731,11 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
             socket.off("room_not_found", onRoomNotFound);
             socket.off("move", onMove);
             socket.off("ask_answered", onAskAnswered);
-            socket.off("error");
+            socket.off("game_ended", onGameEnded);
+            socket.off("opp_disconnected", onOpponentDisconnected);
+            socket.off("error", onError);
         };
-    }, [socket, isOnline, roomId]);
+    }, [socket, isOnline, roomId, t, addLog, announceOutcome, showGameEnd, commitHistory]);
 
     // Engine Move Execution
     useEffect(() => {
@@ -758,7 +745,7 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
         if (currentTurn !== engineColor) return;
 
         // Only move if we are at the latest state in history (prevent engine moving during undo/viewing)
-        if (viewIndex !== historySnapshots.length - 1) return;
+        if (!isLiveView) return;
 
         const timer = setTimeout(() => {
             // Use refs to ensure we always have the latest game state
@@ -773,7 +760,7 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
         }, 800);
 
         return () => clearTimeout(timer);
-    }, [engineEnabled, engineColor, board, game, viewIndex, historySnapshots.length, isOnline, gameOver]);
+    }, [engineEnabled, engineColor, board, game, isLiveView, isOnline, gameOver]);
 
 
     // -- Prototype Logic --
@@ -783,7 +770,7 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
 
     // P0: Compute legal moves for the selected piece
     const highlightedSquares = useMemo(() => {
-        if (!selectedSquare || !game || !board) return new Set<string>();
+        if (!selectedSquare || !game || !board || !isLiveView) return new Set<string>();
         const piece = board.getSquares()[selectedSquare];
         if (!piece) return new Set<string>();
         if (isOnline) { } // Server decides validity
@@ -791,11 +778,7 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
         const legalMoves = game.getLegalMoves(piece.color);
         const movesFromSelected = legalMoves.filter(m => m.from === selectedSquare);
         return new Set(movesFromSelected.map(m => m.to));
-    }, [selectedSquare, game, board, currentTurn, validationEnabled, isOnline, myColor]);
-
-    const addLog = useCallback((msg: string, type: 'info' | 'move' | 'effect' = 'info') => {
-        setLogs(prev => [{ msg, type }, ...prev].slice(0, 50));
-    }, []);
+    }, [selectedSquare, game, board, currentTurn, validationEnabled, isOnline, myColor, isLiveView]);
 
     // Effects come from the board the game plays on. `board` is replaced by a copy after
     // every move, and copies never fire anything.
@@ -827,15 +810,17 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
         if (!engineBoard) return;
         const handleWin = (effect: { type: string, position: Square, params?: Record<string, any> }) => {
             if (effect.type === 'win') {
-                const winner = effect.position === 'white_win' ? 'White' : 'Black';
-                setGameResultMessage(prev => prev ?? `${winner} wins! (Custom Rule)`);
+                const winner = effect.position === 'white_win' ? t('white') : t('black');
+                const text = t('customRuleWins', { winner });
+                setGameResultMessage(prev => prev ?? text);
                 setGameOver(true);
-                addLog(`[WIN] ${winner} wins via custom rule!`, 'effect');
+                setPendingPromotion(null);
+                addLog(text, 'effect');
             }
         };
         engineBoard.addEffectListener(handleWin);
         return () => engineBoard.removeEffectListener(handleWin);
-    }, [game, addLog]);
+    }, [game, addLog, t]);
 
     const handleEffectComplete = (id: number) => {
         setActiveEffects(prev => prev.filter(e => e.id !== id));
@@ -854,53 +839,30 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
             boardRef.current = newBoard;
         }
         setActiveEffects(prev => prev.filter(e => e.id !== effectId));
-        addLog(`Answered "${answer}"`, 'effect');
-    }, [addLog, isOnline, socket]);
+        addLog(t('answered', { answer }), 'effect');
+    }, [addLog, isOnline, socket, t]);
 
     // -- History Navigation --
+    // Looking at an older position only changes what is shown. The live game is not touched, so
+    // moves that arrive meanwhile (and the undo) still work on the latest position.
     const jumpToSnapshot = (index: number) => {
-        if (!historySnapshots[index] || !activeProject) return;
-
-        const snapshotSquares = historySnapshots[index];
-        const hydratedSquares: Record<string, Piece | null> = {};
-        const actualHeight = activeProject.rows || 8;
-
-        Object.entries(snapshotSquares).forEach(([sq, pData]: [string, any]) => {
-            if (!pData) {
-                hydratedSquares[sq] = null;
-                return;
-            }
-            const piece = createPieceFromData(pData.id, pData.type, pData.color, pData.position, activeProject.customPieces || []);
-            if (pData.variables) {
-                (piece as any).variables = { ...pData.variables };
-            }
-            hydratedSquares[sq] = piece;
-        });
-
-        const restoredBoard = new BoardClass(
-            hydratedSquares,
-            activeProject.activeSquares?.length
-                ? activeProject.activeSquares.map(asq => toAlgebraic(asq, actualHeight))
-                : undefined,
-            activeProject.cols || 8,
-            actualHeight,
-            activeProject.gridType || 'square',
-            getNormalizedSquareLogic(activeProject)
-        );
-        restoredBoard.pieceDefinitions = activeProject.customPieces || [];
-
-        const restoredGame = new Game(restoredBoard);
-        setGame(restoredGame);
-        gameRef.current = restoredGame;
-        setBoard(restoredBoard);
-        boardRef.current = restoredBoard;
-        setViewIndex(index);
+        const h = historyRef.current;
+        if (!h.boards[index]) return;
+        const live = gameRef.current;
+        const shown = index === h.boards.length - 1 && live ? live.getBoard().clone() : boardAt(h, index);
+        if (!shown) return;
+        commitHistory(viewAt(h, index));
+        setBoard(shown);
+        boardRef.current = shown;
+        setSelectedSquare(null);
+        setActivePiece(null);
     };
 
     const handleDragStart = (e: DragStartEvent) => {
         if (!squares) return;
-        if (gameOver) return;
-        if (viewIndex !== historySnapshots.length - 1) return;
+        if (gameOver || pendingPromotion) return;
+        if (!isLiveView) return;
+        if (isOnline && !myColor) return; // spectators only watch
 
         const piece = squares[e.active.id as Square];
         if (isOnline) {
@@ -914,50 +876,42 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
         }
     };
 
-    const executeMove = (from: Square, to: Square) => {
+    // What a move with a promotion is called in the move list
+    const promotionSuffix = (promotion?: string) => {
+        if (!promotion) return '';
+        const choice = board && getPromotionChoices(board, activeProject?.customPieces).find(c => c.value === promotion);
+        return ` = ${choice?.custom ? choice.name : promotion.toUpperCase()}`;
+    };
+
+    const executeMove = (from: Square, to: Square, promotion?: string) => {
         if (!game || !board || !squares || gameOver) return false;
 
         if (isOnline) {
             if (socket) {
-                const moveDesc = `${from} -> ${to}`;
-                socket.emit("move", { from, to, san: moveDesc, fen: "CUSTOM_FEN_PLACEHOLDER" });
+                // The server checks the move and builds its own notation of it
+                socket.emit("move", { from, to, promotion, san: `${from} -> ${to}${promotionSuffix(promotion)}` });
             }
             return true;
         }
 
         let success = false;
         if (validationEnabled) {
-            success = game.makeMove(from, to);
+            success = game.makeMove(from, to, promotion);
         } else {
-            success = game.forceMove(from, to);
+            success = game.forceMove(from, to, promotion);
         }
 
         if (success) {
-            const moveDesc = `${from} -> ${to}`;
-            addLog(`Move: ${moveDesc}`, 'move');
+            const moveDesc = `${from} -> ${to}${promotionSuffix(promotion)}`;
+            addLog(`${t('yourMove')}: ${moveDesc}`, 'move');
             const sound = new Audio('/sounds/move-self.mp3');
             sound.play().catch(() => { });
 
-            const snapshot = JSON.parse(JSON.stringify(game.getBoard().getSquares()));
-            setHistorySnapshots(prev => [...prev, snapshot]);
+            commitHistory(recordMove(historyRef.current, game.getBoard()));
             setMoveHistory(prev => [...prev, moveDesc]);
-            setViewIndex(prev => prev + 1);
 
-            {
-                const status = game.getGameStatus();
-                if (status === 'checkmate') {
-                    const loser = game.getTurn();
-                    const winner = loser === 'white' ? 'Black' : 'White';
-                    setGameResultMessage(prev => prev ?? `Checkmate! ${winner} wins!`);
-                    setGameOver(true);
-                    addLog(`[CHECKMATE] ${winner} wins!`, 'effect');
-                    new Audio('/sounds/game-end.mp3').play().catch(() => { });
-                } else if (status === 'stalemate') {
-                    setGameResultMessage(prev => prev ?? 'Stalemate! Draw!');
-                    setGameOver(true);
-                    addLog(`[STALEMATE] Draw!`, 'effect');
-                    new Audio('/sounds/game-end.mp3').play().catch(() => { });
-                }
+            if (announceOutcome(game)) {
+                new Audio('/sounds/game-end.mp3').play().catch(() => { });
             }
         } else {
             console.warn(`[Engine] Move rejected or prevented: ${from} -> ${to}`);
@@ -969,16 +923,38 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
         return success;
     };
 
+    // A move made by the player: a pawn that reaches the last row first asks which piece it becomes
+    const attemptMove = (from: Square, to: Square): boolean => {
+        if (!game || gameOver) return false;
+        const piece = game.getBoard().getPiece(from);
+        const mayMove = !piece ? false
+            : isOnline ? (!!myColor && piece.color === myColor && game.getTurn() === myColor)
+            : (!validationEnabled || piece.color === game.getTurn());
+        if (mayMove && needsPromotionChoice(game, from, to, isOnline || validationEnabled)) {
+            setPendingPromotion({ from, to });
+            setSelectedSquare(null);
+            return true;
+        }
+        return executeMove(from, to);
+    };
+
+    const confirmPromotion = (choice: PromotionChoice) => {
+        const pending = pendingPromotion;
+        setPendingPromotion(null);
+        if (pending) executeMove(pending.from, pending.to, choice.value);
+    };
+
     const handleSquareClick = (pos: Square) => {
-        if (gameOver) return;
-        if (viewIndex !== historySnapshots.length - 1) return;
+        if (gameOver || pendingPromotion) return;
+        if (!isLiveView) return;
+        if (isOnline && !myColor) return;
 
         if (isOnline) {
             if (selectedSquare) {
                 if (selectedSquare === pos) {
                     setSelectedSquare(null);
                 } else {
-                    executeMove(selectedSquare, pos);
+                    attemptMove(selectedSquare, pos);
                     setSelectedSquare(null);
                 }
             } else {
@@ -992,7 +968,7 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
             if (selectedSquare === pos) {
                 setSelectedSquare(null);
             } else {
-                const moveSuccess = executeMove(selectedSquare, pos);
+                const moveSuccess = attemptMove(selectedSquare, pos);
                 if (moveSuccess) {
                     setSelectedSquare(null);
                 } else {
@@ -1017,7 +993,7 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
         if (!piece || !activeProject) return;
 
         // Find if it's a custom piece
-        const customProto = activeProject.customPieces.find(cp => cp.name === piece.type || cp.id === piece.type);
+        const customProto = findCustomPieceDefinition(activeProject.customPieces, piece.type);
 
         if (customProto && !isMarketplace) {
             toast(`Edit ${customProto.name}?`, {
@@ -1031,34 +1007,55 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
     };
 
     const handleDragEnd = (e: DragEndEvent) => {
-        if (gameOver) return;
-        if (viewIndex !== historySnapshots.length - 1) return;
+        if (gameOver || pendingPromotion) return;
+        if (!isLiveView) return;
         setActivePiece(null);
 
         const { active, over } = e;
         if (over && active.id !== over.id) {
-            executeMove(active.id as Square, over.id as Square);
+            attemptMove(active.id as Square, over.id as Square);
         }
         setSelectedSquare(null);
     };
 
+    // Takes the last move back: the board of the position before it is played on again, with its
+    // turn, moved flags, history, winner and disabled squares exactly as they were.
     const handleUndo = () => {
-        if (viewIndex <= 0) return;
         if (isOnline) return; // Undo disabled in online mode for now
+        const earlier = withoutLastMove(historyRef.current);
+        if (!earlier) return;
+        const restoredBoard = boardAt(earlier, earlier.viewIndex);
+        if (!restoredBoard) return;
 
-        const newIndex = viewIndex - 1;
-        const newSnapshots = historySnapshots.slice(0, newIndex + 1);
-        const newMoves = moveHistory.slice(0, newIndex);
-
-        setHistorySnapshots(newSnapshots);
-        setMoveHistory(newMoves);
-        jumpToSnapshot(newIndex);
-        addLog('Undo Move', 'info');
+        const restoredGame = new Game(restoredBoard);
+        setGame(restoredGame);
+        gameRef.current = restoredGame;
+        const shown = restoredBoard.clone();
+        setBoard(shown);
+        boardRef.current = shown;
+        commitHistory(earlier);
+        setMoveHistory(prev => prev.slice(0, -1));
+        setSelectedSquare(null);
+        setActivePiece(null);
+        setPendingPromotion(null);
+        setGameOver(false);
+        setGameResultMessage(null);
+        addLog(t('undo'), 'info');
     };
 
     const handleReset = () => {
         if (isOnline) return;
         window.location.reload();
+    };
+
+    // Leaving a room tells the server, so the other player does not wait for somebody who is gone
+    const handleBack = () => {
+        if (onLeave) {
+            onLeave();
+            return;
+        }
+        if (isOnline && roomId && socket) socket.emit("leave_room", { roomId });
+        router.push(isMarketplace ? '/marketplace' : projectId ? `/editor/${projectId}` : '/game');
     };
 
     const handleCopyRoomCode = async () => {
@@ -1067,16 +1064,18 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
             await navigator.clipboard.writeText(roomId);
             setCopySuccess(true);
             setTimeout(() => setCopySuccess(false), 2000);
-            toast.success('Room code copied!');
+            toast.success(t('codeCopied'));
         } catch (err) {
             console.error('Failed to copy:', err);
-            toast.error('Failed to copy code');
+            toast.error(t('copyFailed'));
         }
     };
 
     const handleShareGame = async () => {
         if (!roomId) return;
-        const link = `${window.location.origin}/editor/${projectId}/play?roomId=${roomId}&mode=online`;
+        const link = projectId
+            ? `${window.location.origin}/editor/${projectId}/play?roomId=${roomId}&mode=online`
+            : `${window.location.origin}/game/${roomId}`;
         if (navigator.share) {
             try {
                 await navigator.share({
@@ -1094,10 +1093,10 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
                 await navigator.clipboard.writeText(link);
                 setCopySuccess(true);
                 setTimeout(() => setCopySuccess(false), 2000);
-                toast.success('Link copied!');
+                toast.success(t('linkCopied'));
             } catch (err) {
                 console.error('Failed to copy:', err);
-                toast.error('Failed to copy link');
+                toast.error(t('copyFailed'));
             }
         }
     };
@@ -1111,7 +1110,7 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
                 <div className="flex flex-col items-center gap-4">
                     <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-amber-500"></div>
                     <div className="text-stone-400 font-bold uppercase tracking-widest text-xs animate-pulse">
-                        Wird geladen...
+                        {t('loading')}
                     </div>
                 </div>
             </div>
@@ -1124,7 +1123,7 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
                 <div className="flex flex-col items-center gap-4">
                     <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-amber-500"></div>
                     <div className="text-stone-400 font-bold uppercase tracking-widest text-xs animate-pulse">
-                        Synchronizing Game Data...
+                        {t('synchronizing')}
                     </div>
                 </div>
             </div>
@@ -1152,22 +1151,23 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
     return (
         <div className="min-h-screen flex flex-col">
             {/* Simple Header */}
-            <div className="h-14 flex items-center justify-between px-4 border-b border-stone-800 z-50">
-                <button onClick={() => isMarketplace ? router.push('/marketplace') : router.push(`/editor/${projectId}`)} className="text-stone-400 hover:text-white flex items-center gap-2">
-                    <ArrowLeft size={18} /> Back
+            <div className="h-14 flex items-center justify-between gap-3 px-4 border-b border-stone-800 z-50">
+                <button onClick={handleBack} className="text-stone-400 hover:text-white flex items-center gap-2 min-w-0">
+                    <ArrowLeft size={18} className="shrink-0" /> <span className="truncate">{isOnline ? t('leaveRoom') : t('back')}</span>
                 </button>
                 {isOnline && roomId && (
-                    <div className="flex items-center gap-2 px-3 py-1 bg-stone-800 rounded-lg border border-stone-700">
+                    <div className="flex items-center gap-2 px-3 py-1 bg-stone-800 rounded-lg border border-stone-700 shrink-0">
                         <Globe size={14} className="text-amber-500" />
-                        <span className="text-xs font-mono text-stone-400">Room: <span className="text-white font-bold">{roomId}</span></span>
+                        <span className="text-xs font-mono text-stone-400">{t('room')}: <span className="text-white font-bold">{roomId}</span></span>
                     </div>
                 )}
             </div>
 
-            <div className="flex-1 flex flex-col lg:flex-row gap-8 p-4 lg:p-8 max-w-7xl mx-auto w-full justify-center">
+            {/* Bottom padding on phones: the floating AI button sits below the board there */}
+            <div className="flex-1 flex flex-col lg:flex-row gap-8 p-4 pb-24 lg:p-8 max-w-7xl mx-auto w-full justify-center">
 
                 {/* Board Area */}
-                <div className="flex-1 flex flex-col items-center justify-center min-h-0 relative">
+                <div data-board-area className="flex-1 min-w-0 flex flex-col items-center justify-center min-h-0 relative">
 
                     {gameOver && (
                         <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-black/70 backdrop-blur-sm rounded-xl">
@@ -1175,15 +1175,23 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
                                 <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-amber-500/20 flex items-center justify-center">
                                     <span className="text-3xl text-amber-500 font-black">!</span>
                                 </div>
-                                <h3 className="text-2xl font-black text-white mb-2">Game Over</h3>
+                                <h3 className="text-2xl font-black text-white mb-2">{t('gameOver')}</h3>
                                 <p className="text-amber-400 font-bold text-lg mb-6">{gameResultMessage}</p>
                                 <div className="flex gap-3 justify-center">
                                     <button
-                                        onClick={handleReset}
+                                        onClick={isOnline ? handleBack : handleReset}
                                         className="px-6 py-3 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-xl transition-colors"
                                     >
-                                        New Game
+                                        {isOnline ? t('backToLobby') : t('newGame')}
                                     </button>
+                                    {!isOnline && (
+                                        <button
+                                            onClick={handleUndo}
+                                            className="px-6 py-3 bg-stone-700 hover:bg-stone-600 text-white font-bold rounded-xl transition-colors"
+                                        >
+                                            {t('undo')}
+                                        </button>
+                                    )}
                                 </div>
                             </div>
                         </div>
@@ -1192,9 +1200,9 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
                     {waitingForOpponent && (
                         <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-black/60 backdrop-blur-sm rounded-xl">
                             <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-amber-500 mb-4"></div>
-                            <h3 className="text-xl font-bold text-white mb-2">Waiting for Opponent...</h3>
+                            <h3 className="text-xl font-bold text-white mb-2">{t('waitingForOpponent')}</h3>
                             <div className="bg-stone-900/80 rounded-2xl p-6 max-w-sm">
-                                <p className="text-stone-400 text-sm mb-3 text-center">Share the room code:</p>
+                                <p className="text-stone-400 text-sm mb-3 text-center">{t('shareRoomCode')}</p>
                                 <div
                                     onClick={handleCopyRoomCode}
                                     className="bg-stone-800 rounded-xl p-3 mb-4 cursor-pointer hover:bg-stone-700 transition-colors"
@@ -1209,19 +1217,64 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
                                         className="flex-1 flex items-center justify-center gap-2 px-4 py-2 bg-stone-800 hover:bg-stone-700 rounded-xl text-white font-bold transition-colors"
                                     >
                                         <Copy size={16} />
-                                        {copySuccess ? 'Copied!' : 'Copy Code'}
+                                        {copySuccess ? t('copied') : t('copyCode')}
                                     </button>
                                     <button
                                         onClick={handleShareGame}
                                         className="flex-1 flex items-center justify-center gap-2 px-4 py-2 bg-amber-500 hover:bg-amber-600 rounded-xl text-white font-bold transition-colors"
                                     >
                                         <Share2 size={16} />
-                                        Share
+                                        {t('share')}
                                     </button>
                                 </div>
                             </div>
                         </div>
                     )}
+
+                    {pendingPromotion && (() => {
+                        const pawnColor = squares[pendingPromotion.from]?.color ?? currentTurn;
+                        return (
+                            <div
+                                className="absolute inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm rounded-xl p-2"
+                                role="dialog"
+                                aria-modal="true"
+                                aria-label={t('promoteTitle')}
+                            >
+                                <div className="bg-stone-900/95 rounded-2xl p-4 sm:p-6 max-w-full text-center border border-amber-500/30 shadow-2xl">
+                                    <h3 className="text-lg font-black text-white mb-1">{t('promoteTitle')}</h3>
+                                    <p className="text-stone-400 text-xs mb-4">{t('promoteHint')}</p>
+                                    <div className="flex flex-wrap items-center justify-center gap-2 mb-4">
+                                        {getPromotionChoices(game.getBoard(), activeProject.customPieces).map(choice => (
+                                            <button
+                                                key={choice.value}
+                                                type="button"
+                                                onClick={() => confirmPromotion(choice)}
+                                                aria-label={choice.custom ? choice.name : t(choice.type as 'queen')}
+                                                title={choice.custom ? choice.name : t(choice.type as 'queen')}
+                                                className="w-16 h-16 flex items-center justify-center rounded-xl bg-stone-800 hover:bg-amber-500/30 border border-stone-700 hover:border-amber-500 transition-colors"
+                                            >
+                                                <PieceRenderer
+                                                    type={choice.type}
+                                                    color={pawnColor}
+                                                    size={48}
+                                                    hasLogic={choice.custom}
+                                                    pixels={choice.custom ? (pawnColor === 'white' ? choice.definition?.pixelsWhite : choice.definition?.pixelsBlack) : undefined}
+                                                    image={choice.custom ? (pawnColor === 'white' ? choice.definition?.imageWhite : choice.definition?.imageBlack) : undefined}
+                                                />
+                                            </button>
+                                        ))}
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => setPendingPromotion(null)}
+                                        className="px-4 py-2 text-sm font-bold text-stone-300 hover:text-white rounded-xl bg-stone-800 hover:bg-stone-700 transition-colors"
+                                    >
+                                        {t('cancel')}
+                                    </button>
+                                </div>
+                            </div>
+                        );
+                    })()}
 
                     <DndContext
                         sensors={sensors}
@@ -1347,19 +1400,21 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
                                     onClick={handleUndo}
                                     className="flex items-center gap-2 px-4 py-2 bg-stone-200 dark:bg-stone-800 hover:bg-stone-300 dark:hover:bg-stone-700 rounded-xl font-bold transition-colors text-white"
                                 >
-                                    <Undo2 size={18} /> Undo
+                                    <Undo2 size={18} /> {t('undo')}
                                 </button>
                                 <button
                                     onClick={handleReset}
                                     className="flex items-center gap-2 px-4 py-2 bg-red-500/10 text-red-500 hover:bg-red-500 hover:text-white rounded-xl font-bold transition-all"
                                 >
-                                    <RefreshCw size={18} /> Reset
+                                    <RefreshCw size={18} /> {t('reset')}
                                 </button>
                             </>
                         )}
                         {isOnline && (
                             <div className="px-4 py-2 bg-stone-800 rounded-xl text-stone-400 font-bold text-sm">
-                                Playing as: <span className={myColor === 'white' ? 'text-white' : 'text-stone-500'}>{myColor}</span>
+                                {myColor
+                                    ? <>{t('playingAs')}: <span className={myColor === 'white' ? 'text-white' : 'text-stone-500'}>{t(myColor)}</span></>
+                                    : t('spectating')}
                             </div>
                         )}
                     </div>
@@ -1386,18 +1441,22 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
                             </div>
                             <div>
                                 <h2 className="text-lg font-black uppercase tracking-tight leading-none text-stone-900 dark:text-white">
-                                    {isOnline ? 'Online Match' : 'Play'}
+                                    {isOnline ? t('onlineMatch') : t('play')}
                                 </h2>
                                 <p className="text-[10px] font-bold text-stone-400 uppercase tracking-widest mt-1">
-                                    {isOnline ? 'Multiplayer' : 'Gegen dich selbst spielen'}
+                                    {isOnline ? t('multiplayer') : t('playAgainstYourself')}
                                 </p>
                             </div>
                         </div>
 
                         {/* Validation Toggle */}
                         <div className="flex items-center justify-between">
-                            <span className="text-sm font-bold text-stone-600 dark:text-stone-400">Zugvalidierung</span>
+                            <span id="play-validation-label" className="text-sm font-bold text-stone-600 dark:text-stone-400">{t('moveValidation')}</span>
                             <button
+                                type="button"
+                                role="switch"
+                                aria-checked={validationEnabled}
+                                aria-labelledby="play-validation-label"
                                 onClick={() => setValidationEnabled(!validationEnabled)}
                                 className={`w-12 h-7 rounded-full transition-colors relative ${validationEnabled ? 'bg-green-500' : 'bg-stone-300 dark:bg-stone-700'}`}
                             >
@@ -1409,9 +1468,13 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
                         <div className="flex items-center justify-between">
                             <div className="flex items-center gap-2">
                                 <Eye size={14} className="text-stone-400" />
-                                <span className="text-sm font-bold text-stone-600 dark:text-stone-400">Piece Info on Hover</span>
+                                <span id="play-pieceinfo-label" className="text-sm font-bold text-stone-600 dark:text-stone-400">{t('pieceInfoOnHover')}</span>
                             </div>
                             <button
+                                type="button"
+                                role="switch"
+                                aria-checked={showPieceInfo}
+                                aria-labelledby="play-pieceinfo-label"
                                 onClick={() => setShowPieceInfo(!showPieceInfo)}
                                 className={`w-12 h-7 rounded-full transition-colors relative ${showPieceInfo ? 'bg-green-500' : 'bg-stone-300 dark:bg-stone-700'}`}
                             >
@@ -1422,15 +1485,15 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
                         {/* Zoom Controls */}
                         <div className="space-y-2">
                             <div className="flex items-center justify-between">
-                                <span className="text-xs font-bold text-stone-400 uppercase tracking-wider">Zoom</span>
+                                <span className="text-xs font-bold text-stone-400 uppercase tracking-wider">{t('zoom')}</span>
                                 <span className="text-xs font-black tabular-nums text-stone-900 dark:text-white">{Math.round(zoom * 100)}%</span>
                             </div>
                             <div className="flex items-center gap-2 bg-stone-100 dark:bg-stone-800 rounded-xl p-1">
-                                <button onClick={() => setZoom(z => Math.max(0.4, z - 0.1))} className="flex-1 p-2 hover:bg-white dark:hover:bg-white/10 rounded-lg transition-colors text-stone-500 dark:text-stone-400">
+                                <button type="button" aria-label={`${t('zoom')} -`} onClick={() => setZoom(z => Math.max(0.4, z - 0.1))} className="flex-1 p-2 hover:bg-white dark:hover:bg-white/10 rounded-lg transition-colors text-stone-500 dark:text-stone-400">
                                     <Minus size={16} className="mx-auto" />
                                 </button>
                                 <div className="w-px h-4 bg-stone-300 dark:bg-stone-700" />
-                                <button onClick={() => setZoom(z => Math.min(2.0, z + 0.1))} className="flex-1 p-2 hover:bg-white dark:hover:bg-white/10 rounded-lg transition-colors text-stone-500 dark:text-stone-400">
+                                <button type="button" aria-label={`${t('zoom')} +`} onClick={() => setZoom(z => Math.min(2.0, z + 0.1))} className="flex-1 p-2 hover:bg-white dark:hover:bg-white/10 rounded-lg transition-colors text-stone-500 dark:text-stone-400">
                                     <Plus size={16} className="mx-auto" />
                                 </button>
                             </div>
@@ -1442,13 +1505,13 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
                                     onClick={handleReset}
                                     className="flex-1 py-3 bg-red-500/10 text-red-500 hover:bg-red-500 hover:text-white rounded-xl font-bold text-xs uppercase tracking-wider transition-all"
                                 >
-                                    Reset
+                                    {t('reset')}
                                 </button>
                                 <button
                                     onClick={handleUndo}
                                     className="flex-1 py-3 bg-stone-100 dark:bg-stone-800 text-stone-600 dark:text-stone-400 hover:bg-stone-200 dark:hover:bg-stone-700 rounded-xl font-bold text-xs uppercase tracking-wider transition-all"
                                 >
-                                    Undo
+                                    {t('undo')}
                                 </button>
                             </div>
                         )}
@@ -1457,9 +1520,11 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
                     {/* Move History */}
                     <div className="flex-1 bg-white dark:bg-stone-900 rounded-3xl shadow-xl border border-stone-200 dark:border-stone-800 flex flex-col overflow-hidden max-h-[400px]">
                         <div className="p-4 border-b border-stone-200 dark:border-white/10 bg-stone-50 dark:bg-stone-950/30 flex items-center justify-between">
-                            <span className="text-xs font-black uppercase tracking-widest text-stone-500">Züge ({moveHistory.length})</span>
+                            <span className="text-xs font-black uppercase tracking-widest text-stone-500">{t('moves')} ({moveHistory.length})</span>
                             <div className="flex gap-1">
                                 <button
+                                    type="button"
+                                    aria-label={t('previousMove')}
                                     disabled={viewIndex === 0}
                                     onClick={() => jumpToSnapshot(viewIndex - 1)}
                                     className="p-1.5 hover:bg-stone-200 dark:hover:bg-white/10 rounded-lg disabled:opacity-30 transition-colors"
@@ -1467,6 +1532,8 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
                                     <ChevronLeft size={16} />
                                 </button>
                                 <button
+                                    type="button"
+                                    aria-label={t('nextMove')}
                                     disabled={viewIndex === historySnapshots.length - 1}
                                     onClick={() => jumpToSnapshot(viewIndex + 1)}
                                     className="p-1.5 hover:bg-stone-200 dark:hover:bg-white/10 rounded-lg disabled:opacity-30 transition-colors"
@@ -1474,6 +1541,8 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
                                     <ChevronRight size={16} />
                                 </button>
                                 <button
+                                    type="button"
+                                    aria-label={t('latestMove')}
                                     disabled={viewIndex === historySnapshots.length - 1}
                                     onClick={() => jumpToSnapshot(historySnapshots.length - 1)}
                                     className="p-1.5 hover:bg-stone-200 dark:hover:bg-white/10 rounded-lg disabled:opacity-30 transition-colors"
@@ -1496,7 +1565,7 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
                                 ))}
                                 {moveHistory.length === 0 && (
                                     <div className="col-span-2 text-center py-4 text-stone-400 text-xs italic">
-                                        Noch keine Züge
+                                        {t('noMovesYet')}
                                     </div>
                                 )}
                             </div>

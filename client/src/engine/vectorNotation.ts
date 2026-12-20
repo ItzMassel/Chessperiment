@@ -117,14 +117,15 @@ function concreteMoves(move: Move, variables?: Variables): Move[] {
   return [{ ...move, x, y }];
 }
 
-export function getLegalMoves(
+/** Walks every square the moves reach and hands it to `visit`; `visit` returning true stops the walk. */
+function walkMoves(
   board: Board,
   from: Coord,
   color: string,
   moves: Move[],
-  variables?: Variables,
-): Coord[] {
-  const found = new Map<string, Coord>();
+  variables: Variables | undefined,
+  visit: (x: number, y: number) => boolean | void,
+): void {
   const forward = color === "black" ? -1 : 1;
 
   for (const move of moves.flatMap((m) => concreteMoves(m, variables))) {
@@ -147,10 +148,39 @@ export function getLegalMoves(
       if (cell === BLOCKED) break; // hole in the board
       if (cell === color) break; // own piece
 
-      found.set(`${x},${y}`, { x, y });
+      if (visit(x, y)) return;
       if (cell !== null) break; // enemy piece: capture, then stop
     }
   }
+}
 
+export function getLegalMoves(
+  board: Board,
+  from: Coord,
+  color: string,
+  moves: Move[],
+  variables?: Variables,
+): Coord[] {
+  const found = new Map<string, Coord>();
+  walkMoves(board, from, color, moves, variables, (x, y) => {
+    found.set(`${x},${y}`, { x, y });
+  });
   return [...found.values()];
+}
+
+/** Whether getLegalMoves would list `target`, without building the whole list. */
+export function canReach(
+  board: Board,
+  from: Coord,
+  color: string,
+  moves: Move[],
+  target: Coord,
+  variables?: Variables,
+): boolean {
+  let reached = false;
+  walkMoves(board, from, color, moves, variables, (x, y) => {
+    if (x === target.x && y === target.y) reached = true;
+    return reached;
+  });
+  return reached;
 }

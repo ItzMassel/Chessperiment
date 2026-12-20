@@ -57,7 +57,26 @@ var loadEngine = (function ()
         
         engine.on("error", function (err)
         {
-            throw err;
+            if (worker.onerror) {
+                worker.onerror(err);
+            } else {
+                throw err;
+            }
+        });
+        
+        engine.on("exit", function (code, signal)
+        {
+            if (worker.onexit) {
+                worker.onexit(code, signal);
+            }
+        });
+        
+        /// Writing to a process that is gone
+        engine.stdin.on("error", function (err)
+        {
+            if (worker.onerror) {
+                worker.onerror(err);
+            }
         });
         
         worker.postMessage = function onin(str)
@@ -142,6 +161,22 @@ var loadEngine = (function ()
             /// Not sure; just go with the first one.
             return 0;
         }
+        
+        /// A process that cannot be started or that ends: `engine.onexit` (set by the caller) is told.
+        worker.onerror = function onerror(err)
+        {
+            if (engine.onexit) {
+                engine.onexit(err);
+            } else {
+                throw err;
+            }
+        };
+        worker.onexit = function onexit(code, signal)
+        {
+            if (engine.onexit) {
+                engine.onexit(new Error("Engine process ended (" + (signal || code) + ")"));
+            }
+        };
         
         worker.onmessage = function onmessage(e)
         {

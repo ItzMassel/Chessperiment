@@ -1,7 +1,8 @@
 import { BoardTopology, TopologyType } from './topology';
 import { Square, SquareState } from './types';
 import { Piece, CustomPiece } from './piece';
-import { BoardClass } from './board';
+import { BoardClass, type PieceDefinition } from './board';
+import type { SquareLogic } from './logic/SquareLogicRunner';
 
 /**
  * Ruleset version for forward/backward compatibility.
@@ -23,9 +24,17 @@ export interface SerializedRuleset {
     topology: SerializedTopology;
     pieces: SerializedPiece[];
     squareStates: Record<Square, SerializedSquareState>;
+    /** The logic of squares, by square. Missing in rulesets saved before it was kept. */
+    squareLogic?: Record<Square, SquareLogic>;
+    /** The squares of the board that are switched on, only when some are switched off. */
+    activeSquares?: Square[];
+    /** The project's custom pieces, which pieces made by logic (clone, transform, promotion) are built from. */
+    pieceDefinitions?: PieceDefinition[];
     gameState: {
         turn: 'white' | 'black';
         winner?: 'white' | 'black' | null;
+        /** The side whose king is gone, or 'both'. */
+        lostKing?: 'white' | 'black' | 'both' | null;
     };
 }
 
@@ -48,6 +57,8 @@ export interface SerializedTopology {
 export interface SerializedPiece {
     id: string;
     type: string;
+    /** The name the piece is shown with, when it differs from its type. */
+    name?: string;
     color: 'white' | 'black';
     position: Square;
     hasMoved: boolean;
@@ -62,6 +73,11 @@ export interface SerializedPiece {
         anchor: [number, number];
         extensions: [number, number][];
     };
+
+    // How a custom piece looks
+    pixelsWhite?: string[][];
+    pixelsBlack?: string[][];
+    image?: string;
 }
 
 /**
@@ -94,6 +110,8 @@ export class GameSerializer {
         const serializedTopology = this.serializeTopology(topology);
         const pieces = this.serializePieces(board);
         const squareStates = this.serializeSquareStates(board);
+        const squares = Object.keys(board.getSquares()) as Square[];
+        const activeSquares = squares.filter(square => board.isActive(square));
         
         return {
             version: RULESET_VERSION,
@@ -104,9 +122,13 @@ export class GameSerializer {
             topology: serializedTopology,
             pieces,
             squareStates,
+            squareLogic: JSON.parse(JSON.stringify(board.squareLogic)),
+            ...(activeSquares.length < squares.length ? { activeSquares } : {}),
+            ...(board.pieceDefinitions.length > 0 ? { pieceDefinitions: JSON.parse(JSON.stringify(board.pieceDefinitions)) } : {}),
             gameState: {
                 turn: board.getTurn(),
-                winner: null // TODO: track winner in board state
+                winner: board.winner ?? null,
+                lostKing: board.lostKing ?? null
             }
         };
     }
@@ -133,7 +155,10 @@ export class GameSerializer {
         const gridType = migratedRuleset.topology.type === 'hex' ? 'hex' : 'square';
         const width = topology.params?.width ?? 8;
         const height = topology.params?.height ?? 8;
-        const board = new BoardClass(undefined, undefined, width, height, gridType);
+        // An empty board: the pieces come from the ruleset, not from the standard start position
+        const board = new BoardClass({}, migratedRuleset.activeSquares, width, height, gridType);
+        board.pieceDefinitions = migratedRuleset.pieceDefinitions ?? [];
+        board.squareLogic = migratedRuleset.squareLogic ? JSON.parse(JSON.stringify(migratedRuleset.squareLogic)) : {};
         
         // Set topology
         board.topology = topology;
@@ -156,7 +181,10 @@ export class GameSerializer {
         }
         
         // Restore game state
-        (board as any).turn = migratedRuleset.gameState.turn;
+        board.setTurn(migratedRuleset.gameState.turn);
+        board.noteKings();
+        if (migratedRuleset.gameState.winner) board.winner = migratedRuleset.gameState.winner;
+        if (migratedRuleset.gameState.lostKing) board.lostKing = migratedRuleset.gameState.lostKing;
         
         return board;
     }
@@ -201,6 +229,7 @@ export class GameSerializer {
                 position: square as Square,
                 hasMoved: piece.hasMoved
             };
+            if (piece.name !== piece.type) serialized.name = piece.name;
             
             // Custom piece data
             if (piece instanceof CustomPiece) {
@@ -208,6 +237,9 @@ export class GameSerializer {
                 serialized.logic = piece.logic;
                 serialized.variables = piece.variables;
                 serialized.shape = piece.shape;
+                if (piece.pixelsWhite) serialized.pixelsWhite = piece.pixelsWhite;
+                if (piece.pixelsBlack) serialized.pixelsBlack = piece.pixelsBlack;
+                if (piece.image) serialized.image = piece.image;
             }
             
             pieces.push(serialized);
@@ -227,7 +259,7 @@ export class GameSerializer {
             serialized.position,
             serialized.rules,
             serialized.logic,
-            undefined // name
+            serialized.name
         );
         
         if (!piece) return null;
@@ -242,6 +274,11 @@ export class GameSerializer {
         // Restore custom piece variables
         if (piece instanceof CustomPiece && serialized.variables) {
             piece.variables = serialized.variables;
+        }
+        if (piece instanceof CustomPiece) {
+            piece.pixelsWhite = serialized.pixelsWhite;
+            piece.pixelsBlack = serialized.pixelsBlack;
+            piece.image = serialized.image;
         }
         
         return piece;

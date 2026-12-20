@@ -247,7 +247,8 @@
         "drawAccepted": "Remis akzeptiert",
         "drawOfferDeclined": "Remis-Angebot abgelehnt",
         "drawOfferDeclinedByYou": "Du hast das Remis-Angebot abgelehnt",
-        "drawOfferReceived": "Remis-Angebot erhalten"
+        "drawOfferReceived": "Remis-Angebot erhalten",
+        "invalidRoomCode": "Gib einen Raumcode mit mindestens 4 Zeichen ein."
     },
     "GameSidebar": {
         "info": "Info",
@@ -262,7 +263,17 @@
         "players": "Spieler",
         "youArePlaying": "Du spielst",
         "yourSide": "Deine Seite",
-        "connecting": "Verbinde..."
+        "connecting": "Verbinde...",
+        "you": "Du",
+        "opponent": "Gegner",
+        "goToMove": "Gehe zu Zug {move}",
+        "firstMove": "Startstellung",
+        "previousMove": "Voriger Zug",
+        "nextMove": "Nächster Zug",
+        "lastMove": "Letzter Zug",
+        "backToLive": "Zurück zur Live-Partie",
+        "sendMessage": "Nachricht senden",
+        "shareRoom": "Raumlink teilen"
     },
     "Analyze": {
         "title": "Analyse-Funktion kommt bald",
@@ -401,6 +412,10 @@
             "black": "Schwarz",
             "attribution": "Schachfigur-Vektoren von Vecteezy"
         },
+        "Square": {
+            "bulkDifferentLogic": "{count, plural, one {# ausgewähltes Feld hat} other {# ausgewählte Felder haben}} andere Logik. Beim Bearbeiten wird sie auf allen ausgewählten Feldern überschrieben.",
+            "bulkApplyToAll": "Auf alle ausgewählten Felder anwenden"
+        },
         "Piece": {
             "title": "Entwirf deine <accent>Schachfiguren</accent>",
             "description": "Erstelle pixelgenaue Schachfiguren mit unserem intuitiven 64x64 Editor.",
@@ -459,6 +474,8 @@
             "clearCanvas": "Leinwand leeren",
             "comingSoon": "Demnächst",
             "imageUploadLabel": "Visuelle Basis",
+            "imageInvalid": "Diese Datei kann nicht als Bild verwendet werden.",
+            "imageTooLarge": "Dieses Bild ist zu groß. Bitte wähle ein kleineres (max. 5 MB).",
             "uploadPicture": "Bild hochladen",
             "comingEndOfJanuary": "Verfügbar Ende Januar 2026",
             "saveToSetModal": {
@@ -494,6 +511,18 @@
                 "dist": {
                     "label": "Distanz",
                     "desc": "Die Chebyshev-Distanz (Schachfelder) oder Hex-Distanz vom Start- zum Zielfeld."
+                },
+                "targetEmpty": {
+                    "label": "Zielfeld ist leer",
+                    "desc": "1, wenn auf dem Zielfeld keine Figur steht, sonst 0."
+                },
+                "targetEnemy": {
+                    "label": "Zielfeld hat Gegner",
+                    "desc": "1, wenn auf dem Zielfeld eine gegnerische Figur steht, sonst 0."
+                },
+                "hasMoved": {
+                    "label": "Hat sich bewegt",
+                    "desc": "1, wenn diese Figur in diesem Spiel schon gezogen hat, sonst 0."
                 },
                 "cooldown": {
                     "label": "Cooldown",
@@ -593,7 +622,26 @@
     "Projects": {
         "title": "Projekte"
     },
+    "NotificationBell": {
+        "title": "Benachrichtigungen",
+        "markAllRead": "Alle als gelesen markieren",
+        "loading": "Lädt...",
+        "empty": "Noch keine Benachrichtigungen",
+        "unread": "ungelesen",
+        "newPublish": "{actor} hat \"{item}\" veröffentlicht",
+        "newReview": "{actor} hat \"{item}\" bewertet",
+        "itemForked": "{actor} hat \"{item}\" geforkt",
+        "newFollower": "{actor} folgt dir jetzt"
+    },
     "Library": {
+        "title": "Bibliothek",
+        "details": "Details",
+        "lastUpdated": "Zuletzt aktualisiert",
+        "edit": "Bearbeiten",
+        "backToLibrary": "Zurück zur Bibliothek",
+        "play": "Spielen",
+        "publish": "Veröffentlichen",
+        "size": "Größe",
         "importWarning": "Dadurch wird die Figur in das ausgewählte Projekt kopiert.",
         "loadingProjects": "Lade Projekte...",
         "noProjectsFound": "Keine Projekte gefunden.",
@@ -1080,5 +1128,74 @@
         "updateSuccess": "Inhalt aktualisiert!",
         "deleteSuccess": "Inhalt gelöscht",
         "loadError": "Veröffentlichte Inhalte konnten nicht geladen werden"
+    },
+    "PlayBoard": {
+        "back": "Zurück",
+        "leaveRoom": "Raum verlassen",
+        "backToLobby": "Zurück zur Lobby",
+        "loading": "Wird geladen...",
+        "synchronizing": "Spieldaten werden synchronisiert...",
+        "waitingForOpponent": "Warte auf Gegner...",
+        "shareRoomCode": "Teile den Raumcode:",
+        "room": "Raum",
+        "copyCode": "Code kopieren",
+        "copied": "Kopiert!",
+        "share": "Teilen",
+        "codeCopied": "Raumcode kopiert!",
+        "linkCopied": "Link kopiert!",
+        "copyFailed": "Kopieren fehlgeschlagen",
+        "gameStarted": "Spiel gestartet!",
+        "gameOver": "Spiel vorbei",
+        "newGame": "Neues Spiel",
+        "playingAs": "Du spielst",
+        "white": "Weiß",
+        "black": "Schwarz",
+        "spectating": "Zuschauer",
+        "onlineMatch": "Online-Partie",
+        "play": "Spielen",
+        "multiplayer": "Mehrspieler",
+        "playAgainstYourself": "Gegen dich selbst spielen",
+        "moveValidation": "Zugvalidierung",
+        "pieceInfoOnHover": "Figureninfo beim Darüberfahren",
+        "zoom": "Zoom",
+        "reset": "Zurücksetzen",
+        "undo": "Rückgängig",
+        "moves": "Züge",
+        "noMovesYet": "Noch keine Züge",
+        "firstMove": "Zum ersten Zug",
+        "previousMove": "Voriger Zug",
+        "nextMove": "Nächster Zug",
+        "latestMove": "Zum letzten Zug",
+        "loadFailed": "Spiel konnte nicht geladen werden",
+        "roomNotFound": "Raum nicht gefunden und keine Spieldaten, um ihn zu erstellen.",
+        "invalidMove": "Ungültiger Zug",
+        "opponentDisconnected": "Dein Gegner hat die Verbindung verloren",
+        "opponentMove": "Gegner",
+        "yourMove": "Zug",
+        "answered": "Geantwortet: \"{answer}\"",
+        "checkmate": "Schachmatt! {winner} gewinnt!",
+        "stalemate": "Patt! Unentschieden!",
+        "drawInsufficientMaterial": "Remis! Keine Seite hat noch genug Figuren zum Gewinnen.",
+        "drawThreefoldRepetition": "Remis! Dieselbe Stellung kam dreimal vor.",
+        "drawFiftyMove": "Remis! 50 Züge ohne Schlagzug oder Bauernzug.",
+        "drawNoKings": "Remis! Beide Könige sind weg.",
+        "draw": "Remis!",
+        "kingLost": "{winner} gewinnt! Der gegnerische König ging verloren.",
+        "kingLostBoth": "Remis! Beide Könige gingen verloren.",
+        "customRuleWins": "{winner} gewinnt! (eigene Regel)",
+        "youWon": "Du hast gewonnen!",
+        "youLost": "Du hast verloren.",
+        "gameEnded": "Die Partie ist beendet.",
+        "reasonResigned": "Ein Spieler hat aufgegeben.",
+        "reasonCheckmate": "Schachmatt.",
+        "reasonStalemate": "Patt.",
+        "reasonCustom": "Durch eine eigene Regel.",
+        "promoteTitle": "Bauer umwandeln",
+        "promoteHint": "Wähle die Figur, in die sich der Bauer verwandelt.",
+        "cancel": "Abbrechen",
+        "queen": "Dame",
+        "rook": "Turm",
+        "bishop": "Läufer",
+        "knight": "Springer"
     }
 }

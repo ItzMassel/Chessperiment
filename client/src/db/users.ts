@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { db } from './index';
 import { users, passwordResetTokens } from './schema';
 import { randomUUID, randomBytes, createHash } from 'crypto';
@@ -31,8 +31,11 @@ export async function createUserWithPassword(email: string, passwordHash: string
   return row;
 }
 
+/** Also bumps sessionVersion so every existing login session of this user stops being valid. */
 export async function setUserPasswordHash(userId: string, passwordHash: string): Promise<void> {
-  await db.update(users).set({ passwordHash }).where(eq(users.id, userId));
+  await db.update(users)
+    .set({ passwordHash, sessionVersion: sql`${users.sessionVersion} + 1` })
+    .where(eq(users.id, userId));
 }
 
 /**
@@ -86,10 +89,11 @@ export async function createPasswordResetToken(userId: string): Promise<string> 
 
 export async function consumePasswordResetToken(token: string): Promise<string | null> {
   const tokenHash = hashToken(token);
-  const rows = await db.select().from(passwordResetTokens).where(eq(passwordResetTokens.tokenHash, tokenHash)).limit(1);
-  const row = rows[0];
+  // Delete + return in one statement: of two concurrent requests with the same token only one gets a row.
+  const [row] = await db.delete(passwordResetTokens)
+    .where(eq(passwordResetTokens.tokenHash, tokenHash))
+    .returning();
   if (!row) return null;
-  await db.delete(passwordResetTokens).where(eq(passwordResetTokens.tokenHash, tokenHash));
   if (row.expiresAt.getTime() < Date.now()) return null;
   return row.userId;
 }

@@ -1,114 +1,213 @@
 // server/stockfish-pool.ts
+// Keep stockfish-pool.js in step with this file: `npx tsc stockfish-pool.ts --target ES2020 --module ES2020
+// --moduleResolution node --esModuleInterop --skipLibCheck --types node` writes it.
 import path from "path";
 import loadEngine from "./loadEngine.js";
-class StockfishPool {
-    constructor() {
+const numberFrom = (value, fallback) => {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+};
+export class StockfishPool {
+    constructor(options = {}) {
         this.engine = null;
         this.isInitialized = false;
-        this.isProcessing = false;
+        this.isStarting = false;
+        this.startTimer = null;
+        this.lastStart = 0;
+        this.current = null; // the request the engine is working on
+        this.graceTimer = null;
         this.queue = [];
-        this.initializeEngine();
+        this.nextId = 1;
+        this.closed = false;
+        this.options = {
+            createEngine: options.createEngine,
+            searchTimeoutMs: options.searchTimeoutMs ?? numberFrom(process.env.STOCKFISH_TIMEOUT_MS, 10000),
+            startTimeoutMs: options.startTimeoutMs ?? 20000,
+            stopGraceMs: options.stopGraceMs ?? 2000,
+            maxQueue: options.maxQueue ?? numberFrom(process.env.STOCKFISH_MAX_QUEUE, 50),
+            restartIntervalMs: options.restartIntervalMs ?? 1000,
+            moveTimeMs: options.moveTimeMs ?? numberFrom(process.env.STOCKFISH_MOVETIME_MS, 5000),
+        };
+        this.startEngine();
     }
-    initializeEngine() {
+    createEngine() {
+        if (this.options.createEngine)
+            return this.options.createEngine();
+        const stockfishPath = path.join(process.cwd(), "node_modules", "stockfish", "src", "stockfish-17.1-lite-single-03e3232.js" // Use LITE version for lower memory
+        );
+        return loadEngine(stockfishPath);
+    }
+    /** Starts the engine and gets it ready. Does nothing while one is running or starting. */
+    startEngine() {
+        if (this.closed || this.engine || this.isStarting)
+            return;
+        this.isStarting = true;
+        this.lastStart = Date.now();
+        let engine = null;
         try {
-            const stockfishPath = path.join(process.cwd(), "node_modules", "stockfish", "src", "stockfish-17.1-lite-single-03e3232.js" // Use LITE version for lower memory
-            );
-            this.engine = loadEngine(stockfishPath);
-            if (!this.engine) {
-                console.error("[Stockfish Pool] Failed to load engine");
-                return;
-            }
+            engine = this.createEngine();
+            if (!engine)
+                throw new Error("Failed to load engine");
+            this.engine = engine;
+            engine.onexit = (err) => this.engineFailed(engine, err || new Error("Stockfish exited"));
+            this.startTimer = setTimeout(() => this.engineFailed(engine, new Error("Stockfish did not start in time")), this.options.startTimeoutMs);
+            this.startTimer.unref?.();
             // Configure with memory limits
-            this.engine.send("uci", () => {
-                if (!this.engine)
-                    return;
+            engine.send("uci", () => {
                 // CRITICAL: Set hash table to 32MB (good balance for server)
-                this.engine.send("setoption name Hash value 32", () => {
-                    if (!this.engine)
-                        return;
+                engine.send("setoption name Hash value 32", () => {
                     // Limit threads to 2 for better multi-game handling
-                    this.engine.send("setoption name Threads value 2", () => {
-                        this.isInitialized = true;
-                        console.log("[Stockfish Pool] Engine initialized with memory limits");
-                        this.processQueue();
+                    engine.send("setoption name Threads value 2", () => {
+                        engine.send("isready", () => {
+                            if (this.engine !== engine)
+                                return; // replaced or failed meanwhile
+                            if (this.startTimer)
+                                clearTimeout(this.startTimer);
+                            this.startTimer = null;
+                            this.isStarting = false;
+                            this.isInitialized = true;
+                            console.log("[Stockfish Pool] Engine initialized with memory limits");
+                            this.processQueue();
+                        });
                     });
                 });
             });
         }
         catch (error) {
             console.error("[Stockfish Pool] Failed to initialize engine:", error);
+            if (engine && this.engine === engine)
+                this.engineFailed(engine, error);
+            else
+                this.engineFailed(null, error);
         }
+    }
+    /** The engine died, did not start or went silent: everything waiting for it is told, the engine is dropped. */
+    engineFailed(engine, err) {
+        if (engine && engine !== this.engine)
+            return; // an engine we already dropped
+        console.error("[Stockfish Pool] Engine failed:", err?.message || err);
+        const failed = this.engine;
+        const wasRunning = this.isInitialized;
+        this.engine = null;
+        this.isInitialized = false;
+        this.isStarting = false;
+        if (this.startTimer)
+            clearTimeout(this.startTimer);
+        this.startTimer = null;
+        if (this.graceTimer)
+            clearTimeout(this.graceTimer);
+        this.graceTimer = null;
+        if (failed) {
+            failed.onexit = null;
+            try {
+                failed.quit();
+            }
+            catch (e) {
+                // already gone
+            }
+        }
+        // The search that was running fails. So does everything waiting when the engine could not even be
+        // started (or the pool shuts down); the requests waiting behind a running engine go to the next one.
+        const keepQueue = wasRunning && !this.closed;
+        const waiting = [...(this.current && !this.current.abandoned ? [this.current] : []), ...(keepQueue ? [] : this.queue)];
+        this.current = null;
+        if (!keepQueue)
+            this.queue = [];
+        for (const request of waiting) {
+            if (request.timer)
+                clearTimeout(request.timer);
+            request.reject(new Error("Stockfish engine failed"));
+        }
+        if (keepQueue)
+            this.processQueue();
     }
     processQueue() {
-        if (this.queue.length > 0 && !this.isProcessing) {
-            const next = this.queue.shift();
-            if (next)
-                next();
+        if (this.closed || this.current || this.queue.length === 0)
+            return;
+        if (!this.engine) {
+            // Start a new engine for the waiting requests (not more often than restartIntervalMs)
+            if (Date.now() - this.lastStart < this.options.restartIntervalMs) {
+                const waiting = this.queue;
+                this.queue = [];
+                for (const request of waiting)
+                    request.reject(new Error("Stockfish engine is not available"));
+                return;
+            }
+            this.startEngine();
+            return;
+        }
+        if (!this.isInitialized)
+            return; // processQueue runs again when it is ready
+        const next = this.queue.shift();
+        if (next)
+            this.search(next, this.engine);
+    }
+    search(request, engine) {
+        this.current = request;
+        request.timer = setTimeout(() => this.searchTimedOut(request, engine), this.options.searchTimeoutMs);
+        const skillLevel = Math.max(0, Math.min(20, Math.floor((request.difficulty - 400) / 100)));
+        const depth = Math.max(1, Math.min(15, Math.floor(request.difficulty / 150)));
+        try {
+            engine.send(`setoption name Skill Level value ${skillLevel}`);
+            engine.send("ucinewgame");
+            engine.send(`position fen ${request.fen}`);
+            // Add movetime limit for safety
+            engine.send(`go depth ${depth} movetime ${this.options.moveTimeMs}`, (result) => this.searchDone(request, engine, result));
+        }
+        catch (error) {
+            this.engineFailed(engine, error);
         }
     }
+    /** The engine answered a `go`. Only the request it is working on can use the answer. */
+    searchDone(request, engine, result) {
+        if (engine !== this.engine || request !== this.current)
+            return; // an answer nobody waits for
+        if (request.timer)
+            clearTimeout(request.timer);
+        if (this.graceTimer)
+            clearTimeout(this.graceTimer);
+        this.graceTimer = null;
+        this.current = null;
+        if (!request.abandoned) {
+            const match = String(result).match(/bestmove\s+(\S+)/);
+            const bestMove = match ? match[1] : null;
+            request.resolve(bestMove && bestMove !== "(none)" ? bestMove : null);
+        }
+        this.processQueue();
+    }
+    /** A search took too long: it is stopped and its request fails. The engine takes the next one once it has stopped. */
+    searchTimedOut(request, engine) {
+        if (engine !== this.engine || request !== this.current || request.abandoned)
+            return;
+        console.error("[Stockfish Pool] Move timeout");
+        request.abandoned = true;
+        request.reject(new Error("Stockfish move timeout"));
+        try {
+            engine.send("stop");
+        }
+        catch (error) {
+            this.engineFailed(engine, error);
+            return;
+        }
+        // Its last bestmove ends the search (see searchDone). If that never comes, the engine is started again.
+        this.graceTimer = setTimeout(() => this.engineFailed(engine, new Error("Stockfish did not stop")), this.options.stopGraceMs);
+        this.graceTimer.unref?.();
+    }
+    /** The best move (like "e2e4") of a position, null when there is none. Rejects when the engine fails or takes too long. */
     async getBestMove(fen, difficulty) {
-        return new Promise((resolve) => {
-            const executeMove = () => {
-                if (!this.engine || !this.isInitialized) {
-                    console.error("[Stockfish Pool] Engine not ready");
-                    resolve(null);
-                    this.isProcessing = false;
-                    this.processQueue();
-                    return;
-                }
-                this.isProcessing = true;
-                let hasResponded = false;
-                const timeout = setTimeout(() => {
-                    if (!hasResponded) {
-                        console.error("[Stockfish Pool] Move timeout");
-                        hasResponded = true;
-                        this.isProcessing = false;
-                        resolve(null);
-                        this.processQueue();
-                    }
-                }, 10000); // 10 second timeout
-                const skillLevel = Math.max(0, Math.min(20, Math.floor((difficulty - 400) / 100)));
-                const depth = Math.max(1, Math.min(15, Math.floor(difficulty / 150)));
-                this.engine.send(`setoption name Skill Level value ${skillLevel}`, () => {
-                    if (!this.engine)
-                        return;
-                    this.engine.send("ucinewgame", () => {
-                        if (!this.engine)
-                            return;
-                        this.engine.send(`position fen ${fen}`, () => {
-                            if (!this.engine)
-                                return;
-                            // Add movetime limit for safety
-                            this.engine.send(`go depth ${depth} movetime 5000`, (result) => {
-                                if (hasResponded)
-                                    return;
-                                clearTimeout(timeout);
-                                hasResponded = true;
-                                const match = result.match(/bestmove\s+(\S+)/);
-                                const bestMove = match ? match[1] : null;
-                                this.isProcessing = false;
-                                resolve(bestMove && bestMove !== "(none)" ? bestMove : null);
-                                this.processQueue();
-                            });
-                        });
-                    });
-                });
-            };
-            if (!this.isProcessing && this.isInitialized) {
-                executeMove();
-            }
-            else {
-                this.queue.push(executeMove);
-            }
+        if (this.closed)
+            throw new Error("Stockfish pool is shut down");
+        if (this.queue.length >= this.options.maxQueue)
+            throw new Error("Stockfish is busy");
+        return new Promise((resolve, reject) => {
+            this.queue.push({ id: this.nextId++, fen, difficulty, resolve, reject });
+            this.processQueue();
         });
     }
     shutdown() {
-        try {
-            this.engine?.quit();
-        }
-        catch (error) {
-            console.error("[Stockfish Pool] Error shutting down:", error);
-        }
+        this.closed = true;
+        const engine = this.engine;
+        this.engineFailed(engine, new Error("Stockfish pool is shut down"));
     }
 }
 // Singleton instance

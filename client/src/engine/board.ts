@@ -1,7 +1,7 @@
 import { Square, SquareState } from './types';
 import { Piece, Pawn, Rook, Knight, Bishop, Queen, King, CustomPiece } from './piece';
 import { BoardStateManager } from './state';
-import { toCoords, toSquare } from './utils';
+import { toCoords, toSquare, clampBoardSize } from './utils';
 import { GridType } from '../lib/grid/GridType';
 import { SquareGrid } from '../lib/grid/SquareGrid';
 import { HexGrid } from '../lib/grid/HexGrid';
@@ -9,9 +9,13 @@ import { SquareLogicRunner, SquareLogic } from './logic/SquareLogicRunner';
 import { BoardTopology } from './topology';
 import { EffectExecutor } from './effects';
 import { LogicRunner } from './logic/LogicRunner';
+import { positionKey } from './draw';
 
 // The standard game screens send a promotion as its chess letter
 const PROMOTION_CODES: Record<string, string> = { q: 'Queen', r: 'Rook', b: 'Bishop', n: 'Knight' };
+// What a pawn may become when no custom piece of that name exists (a project's own piece may
+// replace any of these, but never the king or the pawn)
+const PROMOTION_TYPES = ['queen', 'rook', 'bishop', 'knight'];
 
 /** A custom piece as the project stores it. */
 export interface PieceDefinition {
@@ -40,10 +44,19 @@ export class BoardClass {
     public pieceDefinitions: PieceDefinition[] = [];
     /** Set by the first "win" piece logic announces; the game server ends the game on it. */
     public winner?: 'white' | 'black';
+    /** The side whose king is gone (it had one before), or 'both'. A side without a king has lost. */
+    public lostKing?: 'white' | 'black' | 'both';
+    private kingColors = new Set<'white' | 'black'>();
+    // The positions reached by the moves played here (see draw.ts) and the moves since a pawn
+    // moved or something was captured, for the draw by repetition and by the 50-move rule
+    private positionHistory: string[] = [];
+    private halfmoveClock = 0;
+    // Set while simulateMove plays a move: nothing is saved for undo
+    private simulating = false;
 
     constructor(initialPieces?: Record<Square, Piece | null>, activeSquares?: Square[], width: number = 8, height: number = 8, gridType: 'square' | 'hex' = 'square', squareLogic?: Record<Square, SquareLogic>) {
-        this.width = width;
-        this.height = height;
+        this.width = width = clampBoardSize(width);
+        this.height = height = clampBoardSize(height);
         this.gridType = gridType;
         this.grid = gridType === 'hex' ? new HexGrid() : new SquareGrid();
         const squares = this.ensureAllSquares(
@@ -73,6 +86,11 @@ export class BoardClass {
 
     isActive(square: Square): boolean {
         return this.stateManager.isActive(square);
+    }
+
+    /** True for a square that is part of the board, whether it is switched off or not. */
+    isOnBoard(square: Square): boolean {
+        return this.stateManager.hasSquare(square);
     }
 
     setActive(square: Square, active: boolean) {
@@ -236,7 +254,7 @@ export class BoardClass {
                 for (const dir of directions) {
                     for (let i = 0; i < d; i++) {
                         const sq = `${q},${r}` as Square;
-                        if (this.isActive(sq) && this.getPiece(sq) === null) {
+                        if (this.isOnBoard(sq) && this.isActive(sq) && this.getPiece(sq) === null) {
                             return sq;
                         }
                         q += dir.dq;
@@ -257,7 +275,7 @@ export class BoardClass {
                     const y = targetY + dy;
                     
                     const sq = toSquare([x, y], useAlgebraic);
-                    if (this.isActive(sq) && this.getPiece(sq) === null) {
+                    if (this.isOnBoard(sq) && this.isActive(sq) && this.getPiece(sq) === null) {
                         return sq;
                     }
                 }
@@ -279,9 +297,92 @@ export class BoardClass {
         } else {
             // Hex grid: check if the next step in the forward direction is outside active squares
             const dr = piece.color === 'white' ? -1 : 1;
-            const nextSquare = toSquare([coords[0], toRow + dr]);
-            return !this.isActive(nextSquare);
+            const nextSquare = toSquare([coords[0], toRow + dr], false);
+            return !this.isOnBoard(nextSquare) || !this.isActive(nextSquare);
         }
+    }
+
+    /**
+     * The piece type a promotion asks for, as createPiece wants it: a chess letter or a name of a
+     * standard piece, or of one of the project's custom pieces. Nothing asked for means a queen.
+     * Null for anything else (a king, a pawn, a piece that does not exist).
+     */
+    resolvePromotionType(promotion?: string): string | null {
+        if (promotion === undefined || promotion === null || promotion === '') return 'Queen';
+        if (typeof promotion !== 'string') return null;
+        const lower = promotion.toLowerCase();
+        if (PROMOTION_CODES[lower]) return PROMOTION_CODES[lower];
+        if (PROMOTION_TYPES.includes(lower)) return lower.charAt(0).toUpperCase() + lower.slice(1);
+        const definition = this.findPieceDefinition(promotion);
+        if (definition) {
+            const name = (definition.name || promotion).toLowerCase();
+            if (name !== 'king' && name !== 'pawn') return promotion;
+        }
+        return null;
+    }
+
+    /**
+     * A pawn for en passant and the 50-move rule: by type, like castling goes by "king", so a custom
+     * piece called Pawn (a preset pawn, say) takes and is taken en passant like a standard one.
+     */
+    private isPlainPawn(piece: Piece | null): boolean {
+        return !!piece && piece.type.toLowerCase() === 'pawn';
+    }
+
+    /**
+     * The square of the pawn a pawn captures by moving from `from` to `to` en passant, or null
+     * when this is no en passant capture: the other pawn must stand beside the capturing one
+     * and have just moved two squares.
+     */
+    getEnPassantVictim(from: Square, to: Square): Square | null {
+        const piece = this.getPiece(from);
+        if (this.gridType !== 'square' || !this.isPlainPawn(piece) || this.getPiece(to) !== null) return null;
+
+        const [fromX, fromY] = toCoords(from);
+        const [toX, toY] = toCoords(to);
+        const direction = piece!.color === 'white' ? 1 : -1;
+        if (Math.abs(toX - fromX) !== 1 || toY - fromY !== direction) return null;
+
+        const victimSquare = toSquare([toX, fromY], true);
+        const victim = this.getPiece(victimSquare);
+        if (!victim || victim.color === piece!.color || !this.isPlainPawn(victim)) return null;
+
+        const lastMove = this.getHistory()[this.getHistory().length - 1];
+        if (lastMove && lastMove.pieceId === victim.id && lastMove.to === victimSquare
+            && Math.abs(toCoords(lastMove.from)[1] - toCoords(lastMove.to)[1]) === 2) {
+            return victimSquare;
+        }
+        return null;
+    }
+
+    /**
+     * The square of the rook a king castles with when it moves from `from` to `to` (two squares
+     * along its rank), or null. The first piece found on that side of the rank must be an unmoved
+     * rook of the king's color at least three squares away, so everything between them is empty
+     * and the king's square to land on is free. Works on boards of any width.
+     */
+    findCastlingRook(king: Piece, from: Square, to: Square): Square | null {
+        if (this.gridType !== 'square' || king.hasMoved || king.type.toLowerCase() !== 'king') return null;
+
+        const [fromX, fromY] = toCoords(from);
+        const [toX, toY] = toCoords(to);
+        if (fromY !== toY || Math.abs(toX - fromX) !== 2) return null;
+        // Only a king on its own back rank castles
+        if (fromY !== (king.color === 'white' ? 0 : this.height - 1)) return null;
+
+        const direction = toX > fromX ? 1 : -1;
+        for (let x = fromX + direction; x >= 0 && x < this.width; x += direction) {
+            const square = toSquare([x, fromY], true);
+            if (!this.isOnBoard(square) || !this.isActive(square)) return null;
+            const found = this.getPiece(square);
+            if (!found) {
+                if (this.getSharedPieces(square).length > 0) return null;
+                continue;
+            }
+            const isUnmovedRook = found.color === king.color && found.type.toLowerCase() === 'rook' && !found.hasMoved;
+            return isUnmovedRook && Math.abs(x - fromX) >= 3 ? square : null;
+        }
+        return null;
     }
 
     /** The last move ended on another square than the one it was played to (a piece slid on). */
@@ -298,15 +399,114 @@ export class BoardClass {
         const executor = new EffectExecutor();
         const previous = LogicRunner.getEffectExecutor();
         LogicRunner.setEffectExecutor(executor);
+
+        // Kept for the draw rules and the king check below
+        this.noteKings();
+        if (this.positionHistory.length === 0) this.positionHistory.push(positionKey(this));
+        const mover = this.getPiece(from);
+        const resetsClock = this.isPlainPawn(mover);
+        const piecesBefore = this.countPieces();
         try {
-            return this.performMove(from, to, promotion, force, executor);
+            const moved = this.performMove(from, to, promotion, force, executor);
+            if (moved) {
+                this.halfmoveClock = resetsClock || this.countPieces() < piecesBefore ? 0 : this.halfmoveClock + 1;
+                this.positionHistory.push(positionKey(this));
+                this.updateKingStatus();
+            }
+            return moved;
         } finally {
             LogicRunner.setEffectExecutor(previous);
         }
     }
 
+    /**
+     * Plays a move on this board only to see what it does, so nothing is kept for it: no undo
+     * snapshot, no position for the repetition rule and no half-move clock. Meant for a copy of
+     * the board (clone) that is thrown away afterwards. Same result as movePiece.
+     */
+    simulateMove(from: Square, to: Square, promotion?: string): boolean {
+        const executor = new EffectExecutor();
+        const previous = LogicRunner.getEffectExecutor();
+        LogicRunner.setEffectExecutor(executor);
+        this.simulating = true;
+        try {
+            return this.performMove(from, to, promotion, false, executor);
+        } finally {
+            this.simulating = false;
+            LogicRunner.setEffectExecutor(previous);
+        }
+    }
+
+    private countPieces(): number {
+        let count = 0;
+        const squares = this.getSquares();
+        for (const s in squares) {
+            if (squares[s]) count++;
+            count += this.getSharedPieces(s).length;
+        }
+        return count;
+    }
+
+    /** Remembers which sides have a king: only a side that had one can lose it. */
+    noteKings(): void {
+        const squares = this.getSquares();
+        for (const s in squares) {
+            const piece = squares[s];
+            if (piece && piece.type.toLowerCase() === 'king') this.kingColors.add(piece.color);
+        }
+    }
+
+    /**
+     * A side whose king is gone has lost. The other side wins, announced like any "win" of piece
+     * logic (a "win" effect, `winner`); when both kings are gone there is no winner.
+     */
+    updateKingStatus(): void {
+        if (this.lostKing) return;
+        const alive = new Set<string>();
+        const squares = this.getSquares();
+        for (const s in squares) {
+            const piece = squares[s];
+            if (piece && piece.type.toLowerCase() === 'king') alive.add(piece.color);
+        }
+        const missing = [...this.kingColors].filter(color => !alive.has(color));
+        if (missing.length === 0) return;
+        if (missing.length > 1) {
+            this.lostKing = 'both';
+            return;
+        }
+        this.lostKing = missing[0];
+        this.triggerEffect('win', (missing[0] === 'white' ? 'black_win' : 'white_win') as Square);
+    }
+
+    /** Moves since a pawn last moved or a piece was captured (the 50-move rule counts 100 of them). */
+    getHalfmoveClock(): number {
+        return this.halfmoveClock;
+    }
+
+    /** How often the current position (pieces, side to move, castling and en passant chances) has occurred. */
+    getPositionRepetitions(): number {
+        const key = positionKey(this);
+        return Math.max(1, this.positionHistory.filter(k => k === key).length);
+    }
+
+    /** Sets whose turn it is (loading a saved game). */
+    setTurn(turn: 'white' | 'black') {
+        this.stateManager.turn = turn;
+    }
+
     private performMove(from: Square, to: Square, promotion: string | undefined, force: boolean, executor: EffectExecutor): boolean {
         const piece = this.getPiece(from);
+        // The promotion comes from the player: a pawn reaching the far row becomes a queen unless
+        // it asks for another allowed piece, and anything else asked for rejects the move.
+        // (A move that is only replayed, like an opponent's, never fails on it.)
+        let promotionType: string | null = null;
+        if (piece && this.isPromotionMove(from, to)) {
+            promotionType = this.resolvePromotionType(promotion) ?? (force ? 'Queen' : null);
+            if (!promotionType) {
+                console.warn(`[Engine] Move rejected: ${promotion} is not a piece to promote to`);
+                return false;
+            }
+        }
         if (piece) {
             this.saveSnapshot(); // Save state before any potential logic execution or move
 
@@ -316,7 +516,7 @@ export class BoardClass {
 
             if (!force && destinationPiece && destinationPiece.color === piece.color) {
                 console.warn(`[Engine] Move rejected: Cannot capture own pieces (${piece.color} at ${from} vs ${destinationPiece.color} at ${to})`);
-                this.snapshots.pop();
+                this.dropSnapshot();
                 return false;
             }
 
@@ -324,11 +524,10 @@ export class BoardClass {
                 || sharedAtDest.some(p => p.color !== piece.color && p.id !== piece.id);
 
             let pieceToMove = piece;
-            // The promotion comes from the player, so it only counts for a pawn reaching the far row
-            if (promotion && this.isPromotionMove(from, to)) {
+            if (promotionType) {
                 // Built from the project's definitions. It keeps the pawn's id and square, so that
                 // logic run during this move acts on the piece that is still standing there
-                const newPiece = this.createPiece(piece.id, PROMOTION_CODES[promotion] || promotion, piece.color, from);
+                const newPiece = this.createPiece(piece.id, promotionType, piece.color, from);
                 if (newPiece) pieceToMove = newPiece;
             }
 
@@ -489,7 +688,7 @@ export class BoardClass {
 
                 // Default: Jump Back (move denied, attacker returns to origin)
                 console.warn(`[Engine] Move rejected by logic: ${from} -> ${to} (preventAction: ${preventAction})`);
-                this.snapshots.pop();
+                this.dropSnapshot();
                 return false;
             }
 
@@ -503,13 +702,16 @@ export class BoardClass {
                 }
                 this.stateManager.setPiece(to, null);
             }
-            const kingHadMoved = pieceToMove.hasMoved;
+            // Found before the king leaves: it needs the squares between king and rook as they are
+            const castlingRook = this.findCastlingRook(pieceToMove, from, to);
+            const enPassantVictim = this.getEnPassantVictim(from, to);
             this.stateManager.setPiece(to, pieceToMove);
             this._leaveSquare(from, pieceToMove);
             pieceToMove.position = to;
             pieceToMove.hasMoved = true;
+            if (enPassantVictim) this.clearSquare(enPassantVictim);
             this.stateManager.addMoveToHistory(from, to, pieceToMove.id);
-            this._moveCastlingRook(from, to, pieceToMove, kingHadMoved);
+            if (castlingRook) this._moveCastlingRook(castlingRook, from, to);
 
             // Effects that act on the piece once it has landed (a slide moves it on from `to`)
             executor.processPhase('post-move', this);
@@ -565,19 +767,14 @@ export class BoardClass {
         return false;
     }
 
-    // RulesEngine._isCastling already validated the move; here we only relocate the rook.
-    // Corner files 0 and 7 match the assumption made in RulesEngine._isCastling.
-    private _moveCastlingRook(from: Square, to: Square, king: Piece, kingHadMoved: boolean): void {
-        if (king.type !== 'king' || kingHadMoved || this.gridType !== 'square') return;
-
-        const [fromX, fromY] = toCoords(from);
-        const [toX, toY] = toCoords(to);
-        if (Math.abs(toX - fromX) !== 2 || fromY !== toY) return;
-
-        const rookFrom = toSquare([toX > fromX ? 7 : 0, fromY], true);
-        const rookTo = toSquare([(fromX + toX) / 2, fromY], true);
+    // findCastlingRook found the rook; it ends on the square the king crossed.
+    private _moveCastlingRook(rookFrom: Square, kingFrom: Square, kingTo: Square): void {
         const rook = this.getPiece(rookFrom);
-        if (!rook || rook.type !== 'rook' || rook.color !== king.color) return;
+        if (!rook) return;
+
+        const [fromX, fromY] = toCoords(kingFrom);
+        const [toX] = toCoords(kingTo);
+        const rookTo = toSquare([(fromX + toX) / 2, fromY], true);
 
         this.stateManager.setPiece(rookFrom, null);
         this.stateManager.setPiece(rookTo, rook);
@@ -602,7 +799,8 @@ export class BoardClass {
         const squares = this.getSquares();
         for (const s in squares) {
             const piece = squares[s as Square];
-            if (piece && (piece as any).isCustom) {
+            // Only logic with an "on threat" trigger reacts to being threatened
+            if (piece && (piece as any).isCustom && (piece as CustomPiece).logic.some(b => b?.type === 'trigger' && b.id === 'on-threat')) {
                 const opponentColor = piece.color === 'white' ? 'black' : 'white';
                 // Find potential attackers
                 for (const attackerPos in squares) {
@@ -660,6 +858,18 @@ export class BoardClass {
         const clonedBoard = new BoardClass(undefined, undefined, this.width, this.height, this.gridType);
         clonedBoard.stateManager = this.stateManager.clone();
         clonedBoard.pieceDefinitions = this.pieceDefinitions;
+        // Square logic changes as it runs (variables), so a copy that is played on needs its own
+        clonedBoard.squareLogic = Object.keys(this.squareLogic).length > 0 ? JSON.parse(JSON.stringify(this.squareLogic)) : {};
+        for (const square in this.squareStates) {
+            const state = this.squareStates[square];
+            clonedBoard.squareStates[square] = { tags: new Set(state.tags), disabled: state.disabled, customProps: { ...state.customProps } };
+        }
+        clonedBoard.topology = this.topology;
+        clonedBoard.winner = this.winner;
+        clonedBoard.lostKing = this.lostKing;
+        clonedBoard.kingColors = new Set(this.kingColors);
+        clonedBoard.positionHistory = [...this.positionHistory];
+        clonedBoard.halfmoveClock = this.halfmoveClock;
         return clonedBoard;
     }
 
@@ -668,9 +878,16 @@ export class BoardClass {
         turn: 'white' | 'black';
         pieceVariables: Record<string, Record<string, number>>;
         sharedPieces: Record<Square, Piece[]>;
+        positionCount: number;
+        halfmoveClock: number;
     }> = [];
 
+    private dropSnapshot() {
+        if (!this.simulating) this.snapshots.pop();
+    }
+
     private saveSnapshot() {
+        if (this.simulating) return;
         const currentSquares = this.getSquares();
         const squaresCopy: Record<Square, Piece | null> = {} as any;
         const pieceVariables: Record<string, Record<string, any>> = {};
@@ -700,7 +917,9 @@ export class BoardClass {
             squares: squaresCopy,
             turn: this.getTurn(),
             pieceVariables,
-            sharedPieces: sharedCopy
+            sharedPieces: sharedCopy,
+            positionCount: this.positionHistory.length,
+            halfmoveClock: this.halfmoveClock
         });
     }
 
@@ -738,6 +957,13 @@ export class BoardClass {
                 }
             }
 
+            this.positionHistory.length = Math.min(this.positionHistory.length, snapshot.positionCount);
+            this.halfmoveClock = snapshot.halfmoveClock;
+            // The undone move may be the one that lost a king
+            if (this.lostKing) {
+                if (this.lostKing !== 'both' && this.winner === (this.lostKing === 'white' ? 'black' : 'white')) this.winner = undefined;
+                this.lostKing = undefined;
+            }
             this.stateManager.revertLastMove();
             if (this.stateManager.turn !== snapshot.turn) {
                 this.stateManager.turn = snapshot.turn;

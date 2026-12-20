@@ -21,6 +21,18 @@ function getOrCreatePlayerId(): string {
   }
 }
 
+// The server signs the player id it accepts. The id only proves who somebody is together with
+// this token, which is sent with every register_player.
+const TOKEN_KEY = "chess_player_token";
+
+function readToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch (e) {
+    return null;
+  }
+}
+
 export function getSocket() {
   if (!socket) {
     // Previews and local dev set NEXT_PUBLIC_SOCKET_URL; production falls back to the API host.
@@ -36,6 +48,34 @@ export function getSocket() {
       reconnectionDelayMax: 10000,
       timeout: 20000,
     });
+    // Every register_player (several components send one) carries the saved token
+    const emit = socket.emit.bind(socket);
+    (socket as any).emit = (event: string, ...args: any[]) => {
+      if (event === "register_player") {
+        const token = readToken();
+        const data = args[0] && typeof args[0] === "object" ? args[0] : {};
+        args[0] = token ? { ...data, token } : data;
+      }
+      return emit(event, ...args);
+    };
+
+    // The server tells which id and token it accepted (it makes up an id when it gets none)
+    socket.on("player_registered", (data: { playerId?: string; token?: string }) => {
+      try {
+        if (data?.playerId) localStorage.setItem("chess_player_id", data.playerId);
+        if (data?.token) localStorage.setItem(TOKEN_KEY, data.token);
+      } catch (e) {}
+    });
+
+    // This id belongs to somebody else (it has no valid token here): start over with a new one
+    socket.on("register_rejected", () => {
+      try {
+        localStorage.removeItem("chess_player_id");
+        localStorage.removeItem(TOKEN_KEY);
+      } catch (e) {}
+      socket!.emit("register_player", { playerId: getOrCreatePlayerId() });
+    });
+
     // Register player immediately on connection
     socket.on("connect", () => {
       console.log('✅ Socket connected to', SOCKET_URL);
@@ -60,16 +100,14 @@ export function getSocket() {
     });
 
     // Handle Chrome tab throttling: when the user switches back to this tab,
-    // the WebSocket transport may be stale or disconnected. Force a fresh
-    // connection so the server re-joins the socket to the game room.
+    // the socket may have been dropped meanwhile. Connect again if so. A socket that is still
+    // connected is left alone: cutting a healthy connection made every game page join its room
+    // again (and rebuild its board) each time the tab came back. A dead transport is noticed by
+    // socket.io's own ping timeout, which reconnects.
     if (typeof document !== 'undefined') {
       document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "visible" && socket) {
-          if (!socket.connected) {
-            socket.connect();
-          } else {
-            socket.disconnect().connect();
-          }
+        if (document.visibilityState === "visible" && socket && !socket.connected) {
+          socket.connect();
         }
       });
     }

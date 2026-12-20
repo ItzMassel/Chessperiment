@@ -1,6 +1,7 @@
 "use client";
 import React, { useState } from 'react';
 import { useTranslations } from 'next-intl';
+import { roomCodeFromInput } from './gameLogic';
 import { Users, Search, Plus, LogIn, Monitor, X, Copy, Check, Sparkles, UserRound } from 'lucide-react';
 
 interface GameLobbyProps {
@@ -11,6 +12,7 @@ interface GameLobbyProps {
     onLocalGame: () => void;
     isSearching: boolean;
     onCancelSearch: () => void;
+    isConnected?: boolean;
 }
 
 export default function GameLobby({
@@ -20,10 +22,21 @@ export default function GameLobby({
     onVsComputer,
     onLocalGame,
     isSearching,
-    onCancelSearch
+    onCancelSearch,
+    isConnected = true
 }: GameLobbyProps) {
     const t = useTranslations('Multiplayer');
     const [roomInput, setRoomInput] = useState("");
+    const [joinError, setJoinError] = useState("");
+
+    const handleJoin = () => {
+        // A pasted share link works as well as the bare code
+        const code = roomCodeFromInput(roomInput);
+        if (code.length < 4) { setJoinError(t('invalidRoomCode')); return; }
+        if (!isConnected) { setJoinError(t('connecting')); return; }
+        setJoinError("");
+        onJoinRoom(code);
+    };
 
     if (isSearching) {
         return (
@@ -127,18 +140,21 @@ export default function GameLobby({
                         <input
                             type="text"
                             value={roomInput}
-                            onChange={(e) => setRoomInput(e.target.value.toUpperCase())}
+                            onChange={(e) => { setRoomInput(e.target.value.toUpperCase()); setJoinError(""); }}
+                            onKeyDown={(e) => { if (e.key === 'Enter') handleJoin(); }}
                             placeholder={t('enterCode')}
-                            maxLength={8}
+                            maxLength={80}
                             className="flex-1 bg-stone-50 dark:bg-stone-950/50 border border-stone-200 dark:border-white/10 rounded-2xl px-6 py-4 text-stone-900 dark:text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all uppercase font-mono text-xl tracking-[0.3em] placeholder:tracking-normal placeholder:font-sans placeholder:text-stone-400 dark:placeholder:text-stone-600"
                         />
                         <button
-                            onClick={() => { onJoinRoom(roomInput); }}
+                            onClick={handleJoin}
+                            aria-label={t('joinRoom')}
                             className="px-6 bg-blue-600 hover:bg-blue-500 text-white rounded-2xl transition-all shadow-xl shadow-blue-600/30 active:scale-95 flex items-center justify-center"
                         >
                             <LogIn size={28} />
                         </button>
                     </div>
+                    {joinError && <p role="alert" className="mt-3 text-sm font-bold text-red-500">{joinError}</p>}
                 </div>
 
                 <div className="bg-white dark:bg-stone-900 border border-gray-200 dark:border-white/5 p-10 rounded-[2.5rem] shadow-2xl relative overflow-hidden group">

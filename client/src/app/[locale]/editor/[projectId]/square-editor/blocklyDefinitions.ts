@@ -7,6 +7,24 @@ export const VARIABLE_WIDTH = 160;
 export const CONNECTOR_X = 24;
 export const CONNECTOR_Y = BLOCK_HEIGHT + 4;
 
+// The project's custom pieces, offered next to the standard ones in the "onStep" piece list.
+// The value is the piece id: pieces on the board are stored as `<id>` or `<id>_<color>`, which is
+// what SquareLogicRunner matches against. Set before a workspace is created (the dropdown
+// reads it when it opens and rejects saved values that are not in the list).
+let customPieceTypes: { id: string; name: string }[] = [];
+
+export const setCustomPieceTypes = (pieces: { id?: string; name?: string }[] | undefined) => {
+    customPieceTypes = (pieces || [])
+        .filter((p): p is { id: string; name?: string } => !!p.id)
+        .map(p => ({ id: p.id, name: p.name || p.id }));
+};
+
+const pieceTypeOptions = (): [string, string][] => [
+    ["Any", "Any"], ["Pawn", "Pawn"], ["Knight", "Knight"], ["Bishop", "Bishop"],
+    ["Rook", "Rook"], ["Queen", "Queen"], ["King", "King"],
+    ...customPieceTypes.map(p => [p.name, p.id] as [string, string]),
+];
+
 /**
  * Defines the custom block types for the Logic Editor.
  */
@@ -16,7 +34,7 @@ export const defineCustomBlocks = () => {
         init: function() {
             this.appendDummyInput()
                 .appendField("onStep")
-                .appendField(new Blockly.FieldDropdown([["Any", "Any"], ["Pawn", "Pawn"], ["Knight", "Knight"], ["Bishop", "Bishop"], ["Rook", "Rook"], ["Queen", "Queen"], ["King", "King"]]), "pieceType")
+                .appendField(new Blockly.FieldDropdown(pieceTypeOptions), "pieceType")
                 .appendField("Color")
                 .appendField(new Blockly.FieldDropdown([["Any", "Any"], ["White", "White"], ["Black", "Black"]]), "pieceColor");
             this.setNextStatement(true, "Effect");

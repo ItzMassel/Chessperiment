@@ -65,24 +65,28 @@ const nextConfig = {
   async headers() {
     return [
       {
+        // Conservative security headers for every route. No iframe/embed use exists in the
+        // app (og-image is a plain image route), so same-origin framing only is safe.
+        // No CSP on purpose: inline scripts (next-intl/theme), BotID, Vercel analytics,
+        // Blockly and the Stockfish wasm worker would need an extensive, easy-to-break allowlist.
+        source: "/:path*",
+        headers: [
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+          { key: "X-Frame-Options", value: "SAMEORIGIN" },
+        ],
+      },
+      {
         source: "/((?!api).*)",
         headers: [
           {
             key: "Strict-Transport-Security",
             value: "max-age=63072000; includeSubDomains; preload",
           },
-          {
-            key: "Access-Control-Allow-Origin",
-            value: "*",
-          },
-          {
-            key: "Access-Control-Allow-Methods",
-            value: "GET, POST, PUT, DELETE, OPTIONS",
-          },
-          {
-            key: "Access-Control-Allow-Headers",
-            value: "Content-Type, Authorization",
-          },
+          // No Access-Control-Allow-* here on purpose: pages, static assets and fonts are only
+          // used same-origin (the www host redirects to the apex; the realtime server and the
+          // Stockfish worker don't load assets from this origin), and "*" on page routes only
+          // widens what other sites can read. Add a narrow rule below if a cross-origin use appears.
         ],
       },
       {

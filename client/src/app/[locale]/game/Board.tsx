@@ -28,11 +28,12 @@ import {
 } from "@dnd-kit/core";
 import Toast from "./Toast";
 import "./Board.css";
-import { useSocket, useSocketConnection } from "@/context/SocketContext";
+import { useSocket, useSocketConnection, useSocketRegistered } from "@/context/SocketContext";
 
 import filter from "leo-profanity";
 import { Chess } from "chess.js";
 import { useStockfish } from "@/hooks/useStockfish";
+import { START_FEN, truncateHistory, findRewindIndex, isLegalPromotion, outcomeForSide } from "./gameLogic";
 
 type Square = string;
 
@@ -312,6 +313,7 @@ export default function Board({
   const sensors = useSensors(pointerSensor, touchSensor);
   const socket = useSocket();
   const isConnected = useSocketConnection();
+  const isRegistered = useSocketRegistered();
 
   const [boardStyle, setBoardStyle] = useState("v3");
   const [blockSize, setBlockSize] = useState(80);
@@ -340,13 +342,22 @@ export default function Board({
   const [toastMessage, setToastMessage] = useState("");
   const [activePiece, setActivePiece] = useState<any>(null);
   const moveSentRef = useRef(false);
+  const gameStatusRef = useRef<string>("");
 
   const [showPromotionDialog, setShowPromotionDialog] = useState(false);
   const [promotionMove, setPromotionMove] = useState<{ from: string; to: string; } | null>(null);
 
-  const [chatMessages, setChatMessages] = useState<string[]>([]);
+  const [chatMessages, setChatMessages] = useState<{ message: string; own: boolean }[]>([]);
   const [currentRoom, setCurrentRoom] = useState(initialRoomId || "");
+  const currentRoomRef = useRef(currentRoom);
+  currentRoomRef.current = currentRoom;
+  const historyFensRef = useRef<string[]>([]);
+  historyFensRef.current = historyFens;
+  // History index the last own move was played from (set when moving after navigating back)
+  const rewindSentRef = useRef<number | null>(null);
+  const roomRequestedRef = useRef<string | null>(null);
   const [gameInfo, setGameInfo] = useState("");
+  gameStatusRef.current = gameStatus;
   const [playerCount, setPlayerCount] = useState(0);
   const [gameMode, setGameMode] = useState<"online" | "computer" | "local">(gameModeVar || 'local');
   const [isSearching, setIsSearching] = useState(false);
@@ -466,6 +477,36 @@ export default function Board({
     }
   }, [chess]);
 
+  // Clears everything that belongs to one game, so the next game (rematch, next game, new room)
+  // never shows the old moves, result, chat or pending requests.
+  const resetGameState = useCallback(() => {
+    if (!isCustomGameRef.current) {
+      chess.reset();
+      updateBoardState(START_FEN);
+    }
+    setCurrentTurn('w');
+    setMoveHistory([]);
+    setHistoryFens([]);
+    historyFensRef.current = [];
+    setHistoryMoves([]);
+    setHistoryIndex(-1);
+    setIsViewingHistory(false);
+    setLastMoveFrom(null);
+    setLastMoveTo(null);
+    setSelectedPos(null);
+    setRedMarkedSquares(new Set());
+    setShowPromotionDialog(false);
+    setPromotionMove(null);
+    setGameResult(null);
+    setGameInfo("");
+    setDrawOffer(null);
+    setRematchRequested(false);
+    setOpponentRematchRequested(false);
+    setChatMessages([]);
+    moveSentRef.current = false;
+    rewindSentRef.current = null;
+  }, [chess, updateBoardState]);
+
   const startComputerGame = useCallback((elo = 1200, forceNew = false) => {
     // Prevent only if we are already playing AND NOT forcing new
     if (!forceNew && gameMode === 'computer' && gameStatus === 'playing' && myColor === 'white') return;
@@ -481,17 +522,7 @@ export default function Board({
     setGameMode("computer");
     setGameStatus("playing");
     setMyColor("white"); // FORCE WHITE for computer games
-    chess.reset();
-    const fen = chess.fen();
-    updateBoardState(fen);
-    setMoveHistory([]);
-    setHistoryFens([]);
-    setHistoryMoves([]);
-    setHistoryIndex(-1);
-    setIsViewingHistory(false);
-    setLastMoveFrom(null);
-    setLastMoveTo(null);
-    setCurrentTurn('w');
+    resetGameState();
     setDifficulty(elo);
     setCurrentRoom(compRoomId);
     setPlayerCount(2);
@@ -500,7 +531,7 @@ export default function Board({
     if (socket) {
       socket.emit("join_room", { roomId: compRoomId, isComputer: true, pId, forceNew });
     }
-  }, [chess, updateBoardState, gameMode, gameStatus, myColor, socket]);
+  }, [chess, resetGameState, gameMode, gameStatus, myColor, socket]);
 
   // Stockfish move callback - The server's 'move' event already applies the move,
   // so we just use this for error handling and notifications
@@ -550,27 +581,38 @@ export default function Board({
     if (!socket || (gameMode !== "online" && gameMode !== "computer")) return;
 
     const onMove = (data: any) => {
+      const isOwnEcho = moveSentRef.current;
+      moveSentRef.current = false;
+
+      // A move played after navigating back in the history replaces everything after that point.
+      const prevFens = historyFensRef.current;
+      const rewindTo = data.san && data.fen
+        ? findRewindIndex(prevFens, { from: data.from, to: data.to, promotion: data.promotion }, data.fen,
+          typeof data.historyIndex === "number" ? data.historyIndex : (isOwnEcho ? rewindSentRef.current : null))
+        : prevFens.length - 1;
+      rewindSentRef.current = null;
+      const keep = rewindTo + 1;
+
       if (data.fen) {
         updateBoardState(data.fen);
-        setHistoryFens(prev => [...prev, data.fen]);
+        const nextFens = [...truncateHistory(prevFens, keep), data.fen];
+        historyFensRef.current = nextFens;
+        setHistoryFens(nextFens);
       }
       if (data.turn) {
         setCurrentTurn(data.turn as 'w' | 'b');
       }
-
-      const isOwnEcho = moveSentRef.current;
-      moveSentRef.current = false;
 
       setLastMoveFrom(data.from);
       setLastMoveTo(data.to);
 
       if (data.san) {
         setMoveHistory(prev => {
-          const next = [...prev, data.san];
+          const next = [...truncateHistory(prev, keep), data.san];
           setHistoryIndex(next.length - 1);
           return next;
         });
-        setHistoryMoves(prev => [...prev, { from: data.from, to: data.to, san: data.san }]);
+        setHistoryMoves(prev => [...truncateHistory(prev, keep), { from: data.from, to: data.to, san: data.san }]);
       }
       if (data.gameStatus) setGameStatus(data.gameStatus);
       setIsViewingHistory(false);
@@ -596,6 +638,11 @@ export default function Board({
     const onGameStateInit = (data: any) => {
       console.log('[Game State Init]', data);
 
+      // Rematch / next game: a different room starts a fresh game
+      if (data.roomId && currentRoomRef.current && data.roomId !== currentRoomRef.current) {
+        resetGameState();
+      }
+
       // Handle custom game data
       if (data.customData) {
         console.log('[Custom Game] Loading custom data:', data.customData);
@@ -617,9 +664,18 @@ export default function Board({
 
       const newStatus = data.status || data.gameStatus;
       if (newStatus) {
+        gameStatusRef.current = newStatus;
         setGameStatus(newStatus);
         if (newStatus === "playing") { setPlayerCount(2); setIsSearching(false); }
         else if (newStatus === "waiting") { setPlayerCount(1); }
+      }
+
+      // A finished game that is shown again (reload, tab came back): show how it ended
+      if (newStatus === "ended" && data.result !== undefined && data.result !== null) {
+        setGameResult(outcomeForSide(data.result, data.color)); // a spectator gets none
+        setGameInfo(prev => prev || t("gameEnded"));
+      } else if (newStatus === "playing" || newStatus === "waiting") {
+        setGameResult(null);
       }
 
       if (data.roomId) {
@@ -655,31 +711,34 @@ export default function Board({
       }
 
       if (data.chatMessages) {
-        setChatMessages(data.chatMessages.map((m: any) => filterMessage(m.message)));
+        setChatMessages(data.chatMessages.map((m: any) => ({ message: filterMessage(m.message), own: isOwnPlayerId(m.playerId) })));
       }
     };
 
-    socket.on("move", onMove);
-    socket.on("match_found", (data: any) => {
+    const h_match_found = (data: any) => {
       setIsSearching(false);
       onGameStateInit(data);
       setGameStatus("playing");
       setPlayerCount(2);
-    });
-    socket.on("start_game", (data: any) => {
+    };
+    const h_start_game = (data: any) => {
       onGameStateInit(data);
       setGameStatus("playing");
       setPlayerCount(2);
-    });
-    socket.on("rejoin_game", (data: any) => {
+    };
+    const h_rejoin_game = (data: any) => {
       onGameStateInit(data);
-    });
-    socket.on("room_created", (data: any) => {
+    };
+    const h_room_created = (data: any) => {
       console.log('[Room Created]', data);
       setCurrentRoom(data.roomId);
       setMyColor(data.color || "white");
-      setGameStatus("waiting");
-      setPlayerCount(1);
+      // The page re-sends create_room after a reload (the URL still says "create"): the server
+      // then answers room_created for a room that is already running, which stays as it is
+      if (gameStatusRef.current !== "playing" && gameStatusRef.current !== "ended") {
+        setGameStatus("waiting");
+        setPlayerCount(1);
+      }
 
       if (data.customData) {
         console.log('[Custom Game] Room created with custom data');
@@ -689,8 +748,8 @@ export default function Board({
       if (data.isCustom) {
         setIsCustomGame(true);
       }
-    });
-    socket.on("joined_room", (data: any) => {
+    };
+    const h_joined_room = (data: any) => {
       console.log('[Joined Room]', data);
       setCurrentRoom(data.roomId);
 
@@ -713,13 +772,13 @@ export default function Board({
       if (data.isCustom) {
         setIsCustomGame(true);
       }
-    });
-    socket.on("game_ended", (data: any) => {
+    };
+    const h_game_ended = (data: any) => {
       if (data.result === "0") setGameResult("draw");
       else {
         setMyColor(curr => {
-          const iWon = (data.result === "w" && curr === "white") || (data.result === "b" && curr === "black");
-          setGameResult(iWon ? "win" : "loss");
+          // A spectator has no side: no win/loss banner, the reason line says how it ended
+          setGameResult(outcomeForSide(data.result, curr));
           return curr;
         });
       }
@@ -728,78 +787,111 @@ export default function Board({
       setTimeout(() => {
         setGameStatus("ended");
       }, 2000);
-    });
-    socket.on("opp_disconnected", () => {
+    };
+    const h_opp_disconnected = () => {
       setGameInfo(t("opponentDisconnected"));
       setPlayerCount(1);
       setDrawOffer(null);
-    });
-    socket.on("error", (data: any) => {
+    };
+    const h_error = (data: any) => {
       setGameInfo(`${t("error")}${data.message}`);
       setToastMessage(`${t("error")}${data.message}`);
       setShowToast(true);
       moveSentRef.current = false;
-    });
-    socket.on("room_not_found", (data: any) => {
+      // The room could not be made or entered: do not keep waiting for an opponent in it
+      if (["room_exists", "server_full", "rate_limited", "invalid_setup", "room_full"].includes(data?.code)) {
+        setGameStatus(s => (s === "waiting" ? "ended" : s));
+      }
+    };
+    const h_room_not_found = (data: any) => {
       setGameInfo(`${t("reasons.room_not_found")}`);
       setToastMessage(`${t("reasons.room_not_found")}`);
       setShowToast(true);
       setGameStatus("ended");
-    });
-    socket.on("room_full", () => {
+    };
+    const h_room_full = () => {
       setToastMessage(t("roomFull"));
       setShowToast(true);
       setGameStatus("ended");
-    });
-    socket.on("receive_fen", (d: any) => { if (d?.board_fen) updateBoardState(d.board_fen); });
-    socket.on("promotion_needed", (d: any) => {
+    };
+    const h_receive_fen = (d: any) => { if (d?.board_fen) updateBoardState(d.board_fen); };
+    const h_promotion_needed = (d: any) => {
       setPromotionMove({ from: d.from, to: d.to });
       setShowPromotionDialog(true);
-    });
-    socket.on("promotion_done", () => {
+    };
+    const h_promotion_done = () => {
       setShowPromotionDialog(false);
       setPromotionMove(null);
-    });
-    socket.on("draw_offered", () => {
+    };
+    const h_draw_offered = () => {
       setDrawOffer("pending");
       setToastMessage(t("drawOfferReceived"));
       setShowToast(true);
-    });
-    socket.on("draw_declined", () => {
+    };
+    const h_draw_declined = () => {
       setDrawOffer(null);
       setToastMessage(t("drawOfferDeclined"));
       setShowToast(true);
-    });
-    socket.on("draw_accepted", () => {
+    };
+    const h_draw_accepted = () => {
       setDrawOffer(null);
       setGameStatus("ended");
       setGameResult("draw");
       setGameInfo(t("drawAccepted"));
       setToastMessage(t("drawAccepted"));
       setShowToast(true);
-    });
-    socket.on("rematch_requested", () => {
+    };
+    const h_rematch_requested = () => {
       setOpponentRematchRequested(true);
       setToastMessage(t("opponentWantsRematch"));
       setShowToast(true);
-    });
-    socket.on("rematch_accepted", (data: any) => {
+    };
+    const h_rematch_accepted = (data: any) => {
       router.push(`/${params.locale}/game/${data.newRoomId}`);
-    });
-    socket.on("quick_search_started", () => {
+    };
+    const h_quick_search_started = () => {
       setIsSearching(true);
       setGameStatus("waiting");
-    });
+    };
+
+    const handlers: [string, (...args: any[]) => void][] = [
+        ["move", onMove],
+        ["match_found", h_match_found],
+        ["start_game", h_start_game],
+        ["rejoin_game", h_rejoin_game],
+        ["room_created", h_room_created],
+        ["joined_room", h_joined_room],
+        ["game_ended", h_game_ended],
+        ["opp_disconnected", h_opp_disconnected],
+        ["error", h_error],
+        ["room_not_found", h_room_not_found],
+        ["room_full", h_room_full],
+        ["receive_fen", h_receive_fen],
+        ["promotion_needed", h_promotion_needed],
+        ["promotion_done", h_promotion_done],
+        ["draw_offered", h_draw_offered],
+        ["draw_declined", h_draw_declined],
+        ["draw_accepted", h_draw_accepted],
+        ["rematch_requested", h_rematch_requested],
+        ["rematch_accepted", h_rematch_accepted],
+        ["quick_search_started", h_quick_search_started],
+    ];
+    handlers.forEach(([ev, fn]) => socket.on(ev, fn));
 
     return () => {
-      socket.off("move"); socket.off("match_found"); socket.off("start_game");
-      socket.off("rejoin_game"); socket.off("room_created"); socket.off("joined_room");
-      socket.off("game_ended"); socket.off("opp_disconnected"); socket.off("error");
-      socket.off("receive_fen"); socket.off("promotion_needed"); socket.off("promotion_done");
-      socket.off("draw_offered"); socket.off("draw_declined"); socket.off("draw_accepted");
-      socket.off("rematch_requested"); socket.off("rematch_accepted"); socket.off("quick_search_started");
+      handlers.forEach(([ev, fn]) => socket.off(ev, fn));
     };
-  }, [socket, gameMode, updateBoardState, t]);
+  }, [socket, gameMode, updateBoardState, resetGameState, t]);
+
+  // Navigating to another room (rematch) keeps this component mounted: start from a clean game.
+  useEffect(() => {
+    if (!initialRoomId || gameMode === 'computer') return;
+    if (currentRoomRef.current === initialRoomId) return;
+    resetGameState();
+    setCurrentRoom(initialRoomId);
+    setGameStatus("waiting");
+    setPlayerCount(1);
+  }, [initialRoomId, gameMode, resetGameState]);
 
   useEffect(() => {
     if (!socket) return;
@@ -830,7 +922,11 @@ export default function Board({
 
     // Emit create_room or join_room ONLY on initial mount, NOT on reconnect.
     // Reconnection is handled by register_player → server getPlayerRoom → rejoin_game.
-    if (initialRoomId && !isComputerMode) {
+    // The effect also reruns when the login loads; the ref makes sure it is requested once per room.
+    // Only once the server knows who this is: a create_room or join_room that gets there first
+    // would be answered for an anonymous player (a reloaded creator was told "room already exists").
+    if (initialRoomId && !isComputerMode && isRegistered && roomRequestedRef.current !== initialRoomId) {
+      roomRequestedRef.current = initialRoomId;
       if (mode === 'create') {
         socket.emit("create_room", { roomId: initialRoomId });
       } else {
@@ -840,7 +936,7 @@ export default function Board({
     }
 
     return () => { socket.off("connect", registerPlayer); };
-  }, [session?.user?.id, sessionStatus, socket, initialRoomId, gameMode, gameModeVar]);
+  }, [session?.user?.id, sessionStatus, socket, initialRoomId, gameMode, gameModeVar, isRegistered]);
 
   const handleRematchRequest = useCallback(() => {
     if (socket) {
@@ -935,6 +1031,14 @@ export default function Board({
 
   const getPieceAt = useCallback((pos: string) => displayPieces.find(p => p.position === pos), [displayPieces]);
 
+  // A promotion dialog is only offered for a pawn move that is really legal in the shown position.
+  // Custom boards have their own rules (the server decides), so they are not checked here.
+  const canPromote = (from: string, to: string) => {
+    if (isCustomGame || customBoard) return true;
+    const fen = isViewingHistory ? (historyIndex >= 0 ? historyFens[historyIndex] : START_FEN) : chess.fen();
+    return !!fen && isLegalPromotion(fen, from, to);
+  };
+
   const executePromotion = (type: string) => {
     if (!promotionMove) return;
     const promoMap: any = { 'Queen': 'q', 'Rook': 'r', 'Bishop': 'b', 'Knight': 'n' };
@@ -943,14 +1047,23 @@ export default function Board({
     if (gameMode === "online") {
       if (socket) {
         moveSentRef.current = true;
-        socket.emit("move", { from: promotionMove.from, to: promotionMove.to, promotion: code });
+        const promoData: any = { from: promotionMove.from, to: promotionMove.to, promotion: code };
+        if (isViewingHistory && historyIndex >= -1) {
+          promoData.historyIndex = historyIndex;
+          rewindSentRef.current = historyIndex;
+        }
+        socket.emit("move", promoData);
       }
     } else if (gameMode === "computer") {
       const mover = boardPieces.find(p => p.position === promotionMove.from);
       if (mover) {
         try {
           chess.move({ from: promotionMove.from, to: promotionMove.to, promotion: code });
-        } catch (e) { }
+        } catch (e) {
+          // Not a legal move: leave the board as it is
+          setShowPromotionDialog(false); setPromotionMove(null); setSelectedPos(null);
+          return;
+        }
 
         const newPieces = boardPieces
           .filter(p => p.position !== promotionMove.to && p.position !== promotionMove.from)
@@ -971,7 +1084,12 @@ export default function Board({
       }
 
       if (socket) {
-        socket.emit("move", { from: promotionMove.from, to: promotionMove.to, promotion: code });
+        const promoData: any = { from: promotionMove.from, to: promotionMove.to, promotion: code };
+        if (isViewingHistory && historyIndex >= -1) {
+          promoData.historyIndex = historyIndex;
+          rewindSentRef.current = historyIndex;
+        }
+        socket.emit("move", promoData);
       }
     } else {
       executeMove(promotionMove.from, promotionMove.to, code);
@@ -986,15 +1104,18 @@ export default function Board({
         const moveData: any = { from, to, promotion };
         if (isViewingHistory && historyIndex >= -1) {
           moveData.historyIndex = historyIndex;
+          rewindSentRef.current = historyIndex;
         }
         socket.emit("move", moveData);
       }
+      setSelectedPos(null);
       if (isViewingHistory) setIsViewingHistory(false);
       return true;
     }
 
     if (gameMode === "computer") {
       const mover = boardPieces.find(p => p.position === from);
+      const liveFenBefore = chess.fen();
       if (mover) {
         if (isCustomGame && customBoard) {
           try {
@@ -1012,7 +1133,12 @@ export default function Board({
         }
 
         if (!isCustomGame) {
-          try { chess.move({ from, to, promotion: promotion || 'q' }); } catch (e) { }
+          // An illegal move must not reach the board or the server: put the piece back
+          try { chess.move({ from, to, promotion: promotion || 'q' }); } catch (e) {
+            if (isViewingHistory) { try { chess.load(liveFenBefore); } catch (e2) { } }
+            setSelectedPos(null);
+            return false;
+          }
         }
 
         const newPieces = boardPieces
@@ -1031,6 +1157,7 @@ export default function Board({
         const moveData: any = { from, to, promotion };
         if (isViewingHistory && historyIndex >= -1) {
           moveData.historyIndex = historyIndex;
+          rewindSentRef.current = historyIndex;
         }
         socket.emit("move", moveData);
       }
@@ -1136,7 +1263,8 @@ export default function Board({
       const toRank = parseInt(to.match(/\d+/)?.[0] || "0", 10);
       const curBoardHeight = customBoard ? customBoard.height : 8;
       if (p?.type === 'Pawn' && (toRank === curBoardHeight || toRank === 1)) {
-        setPromotionMove({ from, to }); setShowPromotionDialog(true);
+        if (canPromote(from, to)) { setPromotionMove({ from, to }); setShowPromotionDialog(true); }
+        else setSelectedPos(null);
       } else executeMove(from, to);
     }
   };
@@ -1153,7 +1281,9 @@ export default function Board({
     // Helper to get piece from the effective set
     const getEffectivePieceAt = (pPos: string) => effectivePieces.find(p => p.position === pPos);
 
-    if (!selectedPos) {
+    // A selection whose piece has gone (it moved, was captured, or the opponent moved) counts as none
+    const activeSelection = selectedPos && getEffectivePieceAt(selectedPos) ? selectedPos : null;
+    if (!activeSelection) {
       const p = getEffectivePieceAt(pos);
       if (gameMode === 'online') {
         if (p) setSelectedPos(pos);
@@ -1163,20 +1293,26 @@ export default function Board({
         }
       }
     } else {
-      if (selectedPos === pos) setSelectedPos(null);
+      if (activeSelection === pos) setSelectedPos(null);
       else {
-        const p = getEffectivePieceAt(selectedPos);
-        if (!p) return;
+        const p = getEffectivePieceAt(activeSelection)!;
         const toRank = parseInt(pos.match(/\d+/)?.[0] || "0", 10);
         const curBoardHeight = customBoard ? customBoard.height : 8;
         if (p.type === 'Pawn' && (toRank === curBoardHeight || toRank === 1)) {
-          setPromotionMove({ from: selectedPos, to: pos }); setShowPromotionDialog(true);
+          if (canPromote(activeSelection, pos)) { setPromotionMove({ from: activeSelection, to: pos }); setShowPromotionDialog(true); }
+          else {
+            const target = getEffectivePieceAt(pos);
+            setSelectedPos(target && target.color === p.color ? pos : null);
+          }
         } else if (gameMode === 'online') {
-          executeMove(selectedPos, pos);
+          const target = getEffectivePieceAt(pos);
+          // Standard chess: another piece of mine is a new selection, not a (rejected) capture
+          if (!isCustomGame && !customBoard && target && target.color === p.color) setSelectedPos(pos);
+          else executeMove(activeSelection, pos);
         } else {
           const target = getEffectivePieceAt(pos);
           if (target && target.color === p.color) setSelectedPos(pos);
-          else executeMove(selectedPos, pos);
+          else executeMove(activeSelection, pos);
         }
       }
     }
@@ -1233,6 +1369,8 @@ export default function Board({
     });
   }, []);
 
+  const isOwnPlayerId = (id?: string) => !!id && id === localStorage.getItem("chess_player_id");
+
   const filterMessage = (message: string) => {
     return filter.clean(message);
   };
@@ -1250,7 +1388,7 @@ export default function Board({
 
   useEffect(() => {
     if (!socket) return;
-    const onChat = (data: any) => setChatMessages(p => [...p, filterMessage(data.message)]);
+    const onChat = (data: any) => setChatMessages(p => [...p, { message: filterMessage(data.message), own: isOwnPlayerId(data.playerId) }]);
     const onSearchStarted = () => setIsSearching(true);
     const onSearchCancelled = () => setIsSearching(false);
 
@@ -1266,8 +1404,6 @@ export default function Board({
 
   // Navigating away inside the app leaves the server room. Reloads and tab closes
   // never run effect cleanups, so rejoin-after-refresh keeps working.
-  const currentRoomRef = useRef(currentRoom);
-  currentRoomRef.current = currentRoom;
   const leaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     if (!socket) return;

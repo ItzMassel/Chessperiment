@@ -29,6 +29,14 @@ jobs:
         run: npx tsc --noEmit
         working-directory: client
 
+      - name: Lint (fails on errors only, warnings are allowed)
+        run: npm run lint
+        working-directory: client
+
+      - name: Client tests
+        run: npm test
+        working-directory: client
+
       - name: Build
         run: npm run build
         working-directory: client

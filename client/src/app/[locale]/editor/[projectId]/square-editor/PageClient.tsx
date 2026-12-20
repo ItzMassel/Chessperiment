@@ -9,7 +9,8 @@ import { SquareLogicDefinition } from '@/types/firestore';
 import { useProject } from '@/hooks/useProject';
 import { BlocklyWorkspace } from 'react-blockly';
 import * as Blockly from 'blockly';
-import './blocklyDefinitions'; // Registration happens here
+import { setCustomPieceTypes } from './blocklyDefinitions'; // Importing also registers the blocks
+import { findDifferingSquares } from './bulkEdit';
 import { useAIToolRegistration } from '@/hooks/useAIToolRegistration';
 import SmallScreenNotice from '@/components/editor/SmallScreenNotice';
 
@@ -155,6 +156,13 @@ export default function SquareLogicPageClient({ projectId }: { projectId: string
 
     const targetSquaresRef = useRef(targetSquares);
     targetSquaresRef.current = targetSquares;
+    const bulkModeRef = useRef(bulkMode);
+    bulkModeRef.current = bulkMode;
+    // The square (first of the selection) the current workspace was created for.
+    const workspaceSquareRef = useRef<string | undefined>(undefined);
+
+    // The piece list of the "onStep" block has to be known before a workspace is created.
+    setCustomPieceTypes(project?.customPieces);
 
     // The square (single-select) or first of the selection (bulk mode) whose saved logic
     // seeds the workspace. Derived synchronously (rather than mirrored into state by an
@@ -170,6 +178,12 @@ export default function SquareLogicPageClient({ projectId }: { projectId: string
         setMounted(true);
     }, []);
 
+    // Bulk edit shows the first square's logic; these selected squares hold something else.
+    const bulkDiffering = useMemo(
+        () => findDifferingSquares(project?.squareLogic as any, bulkMode ? selectedSquares : []),
+        [project?.squareLogic, bulkMode, selectedSquares]
+    );
+
     const currentXml = primarySquare ? ((project?.squareLogic?.[primarySquare] as any)?.blocklyXml || '') : '';
 
     // Load a square's variables when it is opened. Only when the selection (or the project) is
@@ -177,13 +191,17 @@ export default function SquareLogicPageClient({ projectId }: { projectId: string
     const hasProject = !!project;
     useEffect(() => {
         const logicDef = projectRef.current?.squareLogic?.[primarySquare ?? ''] as any;
-        setVariables(primarySquare && logicDef ? (logicDef.variables || []) : []);
+        const loaded = primarySquare && logicDef ? (logicDef.variables || []) : [];
+        // The ref is set here too (not only by the effect below): the new workspace reports its
+        // first change right after this, and must not pick up the previous square's variables.
+        variablesRef.current = loaded;
+        setVariables(loaded);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [targetSquares.join(','), hasProject]);
 
     // Writes `snapshot` (default: the newest one) to the project. Saves never overlap: a call
     // waits for the running save, then saves what is newest. Resolves with whether it worked.
-    const persist = useCallback(async (snapshot?: Snapshot | null): Promise<boolean> => {
+    const persist = useCallback(async (snapshot?: Snapshot | null, force = false): Promise<boolean> => {
         while (saveInFlightRef.current) {
             await saveInFlightRef.current;
         }
@@ -201,6 +219,16 @@ export default function SquareLogicPageClient({ projectId }: { projectId: string
                 && JSON.stringify(saved.variables ?? []) === JSON.stringify(snap.variables)
                 && JSON.stringify(saved.logic ?? []) === JSON.stringify(snap.logicJson);
         };
+
+        // Bulk edit: the workspace shows the first square's logic. When nothing was edited
+        // (the workspace was only opened, scrolled or zoomed) do not copy it over the other
+        // squares, which may hold different logic. The user can still do that on purpose
+        // ("Apply to all"), or by editing.
+        if (!force && snap.squares.length > 1 && isStored(snap.squares[0])) {
+            if (snap === latestSnapshotRef.current) setSaveState('saved');
+            return true;
+        }
+
         if (snap.squares.every(isStored)) {
             if (snap === latestSnapshotRef.current) setSaveState('saved');
             return true;
@@ -315,6 +343,8 @@ export default function SquareLogicPageClient({ projectId }: { projectId: string
     };
 
     const onWorkspaceChange = useCallback((workspace: Blockly.Workspace) => {
+        // Late events of a workspace that was already replaced must not be saved to the new square.
+        if (workspaceRef.current && workspace !== workspaceRef.current) return;
         workspaceRef.current = workspace;
         const xml = Blockly.Xml.domToText(Blockly.Xml.workspaceToDom(workspace));
         const logicJson = generateLogicJson(workspace);
@@ -326,18 +356,28 @@ export default function SquareLogicPageClient({ projectId }: { projectId: string
         saveTimerRef.current = setTimeout(() => { void persist(snapshot); }, SAVE_DEBOUNCE_MS);
     }, [persist]);
 
+    // The snapshot of what is on screen now. The newest workspace snapshot is only used when it
+    // belongs to the square being edited: right after switching squares it can still be the previous
+    // square's, and saving that to the new square would copy its blocks over.
+    const currentSnapshot = (variablesOverride?: Snapshot['variables']): Snapshot => {
+        const squares = targetSquaresRef.current;
+        const base = latestSnapshotRef.current;
+        const usable = !!base && base.squares[0] === squares[0];
+        const storedDef = projectRef.current?.squareLogic?.[squares[0] ?? ''] as any;
+        return {
+            squares,
+            xml: usable ? base!.xml : (storedDef?.blocklyXml ?? ''),
+            logicJson: usable ? base!.logicJson : (storedDef?.logic ?? []),
+            variables: variablesOverride ?? (usable ? base!.variables : (storedDef?.variables ?? [])),
+        };
+    };
+
     // Variables are saved together with the blocks, from the newest snapshot (so adding a
     // variable does not blank the square's logic).
     const saveVariables = (updated: { id: string, name: string, value: any }[]) => {
         variablesRef.current = updated;
         setVariables(updated);
-        const base = latestSnapshotRef.current;
-        const snapshot: Snapshot = {
-            squares: targetSquaresRef.current,
-            xml: base?.xml ?? currentXml,
-            logicJson: base?.logicJson ?? ((projectRef.current?.squareLogic?.[primarySquare ?? ''] as any)?.logic ?? []),
-            variables: updated
-        };
+        const snapshot = currentSnapshot(updated);
         latestSnapshotRef.current = snapshot;
         setSaveState('dirty');
         void persist(snapshot);
@@ -379,12 +419,32 @@ export default function SquareLogicPageClient({ projectId }: { projectId: string
             });
         },
         add_square_block: async (args: Record<string, any>) => {
-            // Select the square first if not selected
-            if (selectedSquare !== args.squareId) {
-                setSelectedSquare(args.squareId);
-                // Wait for workspace to initialize
-                await new Promise(resolve => setTimeout(resolve, 500));
+            const squareId: string | undefined = args.squareId;
+            if (!squareId) return JSON.stringify({ error: 'squareId is required' });
+
+            // Which square's workspace has to be on screen: in bulk mode the blocks go to every
+            // selected square, so the square must be one of them.
+            let expectedPrimary = targetSquaresRef.current[0];
+            if (bulkModeRef.current) {
+                if (!targetSquaresRef.current.includes(squareId)) {
+                    return JSON.stringify({ error: `Bulk edit is on and ${squareId} is not one of the selected squares` });
+                }
+            } else {
+                expectedPrimary = squareId;
+                if (targetSquaresRef.current[0] !== squareId) setSelectedSquare(squareId);
             }
+
+            // Wait until the workspace of that square exists. A block added earlier would land in
+            // the previous square's workspace, which is thrown away (or saved to the wrong square).
+            const deadline = Date.now() + 4000;
+            while (Date.now() < deadline) {
+                if (workspaceRef.current && workspaceSquareRef.current === expectedPrimary && targetSquaresRef.current[0] === expectedPrimary) break;
+                await new Promise(resolve => setTimeout(resolve, 50));
+            }
+            if (!workspaceRef.current || workspaceSquareRef.current !== expectedPrimary) {
+                return JSON.stringify({ error: `The workspace for ${squareId} did not load` });
+            }
+
             spawnBlock(args.blockType);
             // Apply socket values if provided
             if (args.socketValues && workspaceRef.current) {
@@ -661,6 +721,21 @@ export default function SquareLogicPageClient({ projectId }: { projectId: string
                     </button>
                 </div>
 
+                {bulkMode && !isSelecting && bulkDiffering.length > 0 && (
+                    <div className="absolute top-14 left-4 z-[60] max-w-md flex flex-col gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs font-bold text-amber-300 backdrop-blur-sm" role="alert">
+                        <p>{t('bulkDifferentLogic', { count: bulkDiffering.length })}</p>
+                        <button
+                            onClick={() => {
+                                if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+                                void persist(currentSnapshot(), true);
+                            }}
+                            className="self-start rounded-lg bg-amber-500 px-3 py-1 text-[10px] font-black uppercase tracking-widest text-black hover:bg-amber-400 transition-colors"
+                        >
+                            {t('bulkApplyToAll')}
+                        </button>
+                    </div>
+                )}
+
                 <div
                     className="w-full h-full blockly-parent custom-blockly"
                     onDragOver={handleDragOver}
@@ -679,6 +754,16 @@ export default function SquareLogicPageClient({ projectId }: { projectId: string
                         className="w-full h-full"
                         initialXml={currentXml}
                         onWorkspaceChange={onWorkspaceChange}
+                        onInject={(ws) => {
+                            workspaceRef.current = ws;
+                            workspaceSquareRef.current = targetSquaresRef.current[0];
+                        }}
+                        onDispose={(ws) => {
+                            if (workspaceRef.current === ws) {
+                                workspaceRef.current = null;
+                                workspaceSquareRef.current = undefined;
+                            }
+                        }}
                     />
                 </div>
 

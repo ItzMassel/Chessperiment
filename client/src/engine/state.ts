@@ -45,7 +45,8 @@ export class BoardStateManager {
     }
 
     isActive(square: Square): boolean {
-        if (!this.activeSquares) return true;
+        // Without a list of active squares every square of the board is playable, and nothing else
+        if (!this.activeSquares) return this.hasSquare(square);
         return this.activeSquares.has(square);
     }
 
@@ -53,6 +54,11 @@ export class BoardStateManager {
         if (!this.activeSquares) return; // Cannot toggle if no active board is defined
         if (active) this.activeSquares.add(square);
         else this.activeSquares.delete(square);
+    }
+
+    /** True for a square that is part of the board (it may still be switched off). */
+    hasSquare(square: Square): boolean {
+        return Object.prototype.hasOwnProperty.call(this.squares, square);
     }
 
     getPiece(square: Square): PieceState | null {

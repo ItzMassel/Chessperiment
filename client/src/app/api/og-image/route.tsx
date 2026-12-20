@@ -91,8 +91,8 @@ export async function GET(req: NextRequest) {
             }
         );
     } catch (e: any) {
-        console.error(e.message);
-        return new Response(`Failed to generate image: ${e.message}`, {
+        console.error('og-image error:', e);
+        return new Response('Failed to generate image', {
             status: 500,
         });
     }

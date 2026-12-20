@@ -1,5 +1,7 @@
 import { Job } from './jobStore';
 import { getProject, saveProject } from '@/db';
+import { BLOCK_TEMPLATES } from './blockTemplates';
+import { validateProjectInput } from '@/lib/project-validation';
 
 const SERVER_TOOL_NAMES = new Set([
   'get_project_state',
@@ -51,6 +53,8 @@ export async function executeServerTool(
       const updates: Record<string, string> = {};
       if (args.name) updates.name = args.name;
       if (args.description !== undefined) updates.description = args.description;
+      const invalid = validateProjectInput(updates);
+      if (invalid) return JSON.stringify({ error: invalid });
       await saveProject({ ...project, ...updates });
       return JSON.stringify({ success: true });
     }
@@ -88,21 +92,7 @@ export async function executeServerTool(
     }
 
     case 'get_block_templates': {
-      return JSON.stringify([
-        { id: 'on-is-captured', type: 'trigger', label: 'onIsCaptured', sockets: [{ id: 'by', type: 'select', options: ['Any', 'Pawn', 'Knight', 'Bishop', 'Rook', 'Queen', 'King'] }] },
-        { id: 'on-threat', type: 'trigger', label: 'onThreat', sockets: [{ id: 'by', type: 'select', options: ['Any', 'Pawn', 'Knight', 'Bishop', 'Rook', 'Queen', 'King'] }] },
-        { id: 'on-move', type: 'trigger', label: 'onMove', sockets: [] },
-        { id: 'on-environment', type: 'trigger', label: 'onEnvironment', sockets: [{ id: 'condition', type: 'select', options: ['White Square', 'Black Square', 'Is Attacked'] }] },
-        { id: 'on-var', type: 'trigger', label: 'onVar', sockets: [{ id: 'varName', type: 'text' }, { id: 'op', type: 'select', options: ['==', '!=', '>', '<', '>=', '<='] }, { id: 'value', type: 'text' }] },
-        { id: 'cooldown', type: 'effect', label: 'cooldown', sockets: [{ id: 'duration', type: 'number' }, { id: 'unit', type: 'select', options: ['seconds', 'half-moves', 'full-moves'] }] },
-        { id: 'clone', type: 'effect', label: 'clone', sockets: [{ id: 'piece', type: 'select', options: ['This piece', 'Pawn', 'Knight', 'Bishop', 'Rook', 'Queen', 'a custom piece name'] }, { id: 'where', type: 'select', options: ['Where it came from', 'Offset'] }, { id: 'right', type: 'number' }, { id: 'forward', type: 'number' }, { id: 'side', type: 'select', options: ['Same side', 'Opponent'] }] },
-        { id: 'transformation', type: 'effect', label: 'transformation', sockets: [{ id: 'target', type: 'select', options: ['Pawn', 'Knight', 'Bishop', 'Rook', 'Queen', 'King', 'a custom piece name'] }] },
-        { id: 'modify-var', type: 'effect', label: 'modVar', sockets: [{ id: 'varName', type: 'text' }, { id: 'op', type: 'select', options: ['+=', '-=', '='] }, { id: 'value', type: 'number' }] },
-        { id: 'prevent', type: 'effect', label: 'prevent', sockets: [] },
-        { id: 'kill', type: 'terminal', label: 'kill', sockets: [{ id: 'target', type: 'select', options: ['Selected Piece', 'Attacker'] }] },
-        { id: 'explode', type: 'terminal', label: 'explode', sockets: [{ id: 'radius', type: 'number' }] },
-        { id: 'win', type: 'terminal', label: 'win', sockets: [] },
-      ]);
+      return JSON.stringify(BLOCK_TEMPLATES);
     }
 
     case 'get_current_context': {

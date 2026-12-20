@@ -2,6 +2,8 @@ import { eq, and, sql } from 'drizzle-orm';
 import { db } from './index';
 import { boards, pieceSets, customPieces } from './schema';
 import type { SavedBoard, PieceSet, CustomPiece } from '@/types/firestore';
+import { detachMarketplaceSource } from './marketplace';
+import { snapshotDocument, snapshotPieceSet } from '@/lib/marketplace-snapshot';
 
 export type { SavedBoard, PieceSet, CustomPiece };
 
@@ -80,8 +82,14 @@ export async function getBoardById(boardId: string): Promise<SavedBoard | null> 
 }
 
 export async function deleteBoard(boardId: string, userId: string): Promise<void> {
-  await db.delete(boards)
-    .where(and(eq(boards.id, boardId), eq(boards.userId, userId)));
+  // Published items must survive their source board: keep them on their own snapshot.
+  const board = await getBoard(boardId, userId);
+  if (!board) return;
+  await db.transaction(async (tx) => {
+    await detachMarketplaceSource('board', boardId, snapshotDocument(board as any), tx);
+    await tx.delete(boards)
+      .where(and(eq(boards.id, boardId), eq(boards.userId, userId)));
+  });
 }
 
 export async function toggleBoardStar(boardId: string, userId: string): Promise<boolean> {
@@ -229,8 +237,19 @@ export async function getSetPieces(setId: string, userId: string): Promise<Custo
 }
 
 export async function deletePieceSet(setId: string, userId: string): Promise<void> {
-  await db.delete(pieceSets)
-    .where(and(eq(pieceSets.id, setId), eq(pieceSets.userId, userId)));
+  // Published items must survive their source set: keep them on their own snapshot.
+  const set = await getPieceSet(setId, userId);
+  if (!set) return;
+  const pieces = await getSetPieces(setId, userId);
+  await db.transaction(async (tx) => {
+    await detachMarketplaceSource('pieceSet', setId, snapshotPieceSet(set as any, pieces as any[]), tx);
+    // The pieces stay in the user's library, just no longer pointing at the deleted set.
+    await tx.update(customPieces)
+      .set({ setId: null, updatedAt: new Date() } as any)
+      .where(and(eq(customPieces.setId, setId), eq(customPieces.userId, userId)));
+    await tx.delete(pieceSets)
+      .where(and(eq(pieceSets.id, setId), eq(pieceSets.userId, userId)));
+  });
 }
 
 export async function togglePieceSetStar(setId: string, userId: string): Promise<boolean> {
