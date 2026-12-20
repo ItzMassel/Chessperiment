@@ -81,7 +81,7 @@ export class LogicRunner {
 
     // What a trigger fired by another block needs to know about the move in progress.
     private static followUpContext(context: any) {
-        return { attacker: context.attacker, duringMove: context.duringMove || context.to !== undefined, movePhase: context.movePhase };
+        return { attacker: context.attacker, duringMove: context.duringMove || context.to !== undefined, movePhase: context.movePhase, varTriggers: context.varTriggers };
     }
 
     static execute(piece: LogicPiece, triggerType: string, context: any, board: BoardClass, effectExecutor?: EffectExecutor) {
@@ -201,8 +201,15 @@ export class LogicRunner {
         const triggers = piece.logic.filter((b: any) => b?.type === 'trigger' && b.id === targetType);
         
         for (const trigger of triggers) {
+            // A block that changes the variable it listens to must not start itself again:
+            // the "on var" triggers that already ran in this chain stay quiet
+            const varKey = trigger.id === 'on-var' ? `${piece.id}:${trigger.instanceId ?? trigger.childId}` : null;
+            if (varKey && context?.varTriggers?.has(varKey)) continue;
             if (this.evaluateTriggerCondition(piece, trigger, context, board)) {
                 if (trigger.childId) {
+                    if (varKey && context && typeof context === 'object') {
+                        context.varTriggers = new Set([...(context.varTriggers ?? []), varKey]);
+                    }
                     this.runBlock(piece, trigger.childId, context, board);
                 }
             }

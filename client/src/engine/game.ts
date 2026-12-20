@@ -40,6 +40,11 @@ export class Game {
         return this.validator.getLegalMoves(color || this.getTurn());
     }
 
+    /** Whether the side (the one to move by default) has a legal move. Stops at the first one found. */
+    hasAnyLegalMove(color?: 'white' | 'black'): boolean {
+        return this.validator.hasLegalMove(color || this.getTurn());
+    }
+
     /**
      * 'king-lost' when a side lost its king (see getWinner), 'draw' when the game is drawn
      * without being stalemate (see getDrawReason). Checkmate and stalemate come first.
@@ -50,8 +55,7 @@ export class Game {
 
         const turn = this.board.getTurn();
         const inCheck = this.validator.isInCheck(turn);
-        const legalMoves = this.getLegalMoves(turn);
-        if (legalMoves.length === 0) {
+        if (!this.validator.hasLegalMove(turn)) {
             return inCheck ? 'checkmate' : 'stalemate';
         }
         if (this.getDrawReason()) return 'draw';

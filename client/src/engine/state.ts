@@ -45,7 +45,8 @@ export class BoardStateManager {
     }
 
     isActive(square: Square): boolean {
-        if (!this.activeSquares) return true;
+        // Without a list of active squares every square of the board is playable, and nothing else
+        if (!this.activeSquares) return this.hasSquare(square);
         return this.activeSquares.has(square);
     }
 

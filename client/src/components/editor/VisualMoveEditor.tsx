@@ -57,10 +57,13 @@ const VAR_MATH = {
     diffX: 'ΔX',
     diffY: 'ΔY',
     dist: 'dist',
+    targetEmpty: '0/1',
+    targetEnemy: '0/1',
+    hasMoved: '0/1',
 } as const;
 
 // Built-in spatial quantities that can be referenced on either side of a comparison
-const BUILTIN_VALUE_VARS = ['diffX', 'diffY', 'absDiffX', 'absDiffY', 'dist'] as const;
+const BUILTIN_VALUE_VARS = ['diffX', 'diffY', 'absDiffX', 'absDiffY', 'dist', 'targetEmpty', 'targetEnemy', 'hasMoved'] as const;
 
 function ExplanationModal({ variable, onClose }: { variable: keyof typeof VAR_MATH, onClose: () => void }) {
     const t = useTranslations('Editor.Piece');

@@ -91,6 +91,33 @@ check('a hex move can be played through the game', () => {
     assert.equal(game.getBoard().getPiece('0,-1')!.type, 'dragon');
 });
 
+// --- N3: hex knights, boards without a list of active squares --------------------------
+check('a hex knight has exactly its 12 jumps and no plain diagonal step', () => {
+    const board = hexBoard([['0,0', 'white', 'knight']]);
+    const knight = board.getPiece('0,0')!;
+    const targets = active.filter(s => s !== '0,0' && knight.isValidMove('0,0', s, board));
+    assert.equal(targets.length, 12, targets.join(' '));
+    for (const target of targets) {
+        const [q, r] = target.split(',').map(Number);
+        assert.deepEqual([q, r, -q - r].map(Math.abs).sort(), [1, 2, 3], target);
+    }
+    assert.equal(knight.isValidMove('0,0', '2,-1', board), false, '(2,-1) is a diagonal step');
+});
+
+check('hex squares far off the board are not active when no squares are listed', () => {
+    const board = new BoardClass({ '2,1': Piece.create('p', 'pawn', 'white', '2,1') }, undefined, 5, 5, 'hex');
+    assert.equal(board.isActive('2,2'), true);
+    assert.equal(board.isActive('40,0'), false);
+    assert.equal(board.isActive('-1,2'), false);
+});
+
+check('a hex pawn promotes on the last row of a board without a list of active squares', () => {
+    const board = new BoardClass({ '2,1': Piece.create('p', 'pawn', 'white', '2,1'), '1,3': Piece.create('b', 'pawn', 'black', '1,3') }, undefined, 5, 5, 'hex');
+    assert.equal(board.isPromotionMove('2,1', '2,0'), true);
+    assert.equal(board.isPromotionMove('2,2', '2,1'), false);
+    assert.equal(board.isPromotionMove('1,3', '1,4'), true);
+});
+
 // --- C2: saving and loading keeps whose turn it is ------------------------------------------
 check('serialize / deserialize keeps the turn', () => {
     const board = new BoardClass(undefined, undefined, 8, 8);

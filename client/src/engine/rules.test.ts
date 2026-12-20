@@ -4,6 +4,7 @@ import { BoardClass, PieceDefinition } from './board';
 import { Piece, CustomPiece } from './piece';
 import { Game } from './game';
 import type { Square } from './types';
+import { MAX_BOARD_SIZE, clampBoardSize } from './utils';
 
 let passed = 0;
 function check(name: string, fn: () => void) {
@@ -225,6 +226,66 @@ check('the king may not step on a square whose logic kills it', () => {
     assert.equal(game.makeMove('e1', 'd1'), true);
     // the simulation did not spend the square logic's own state
     assert.equal(type(game, 'e2'), null);
+});
+
+// --- N5: a pawn does not double step over a disabled square -----------------------------
+check('a pawn cannot double step over a switched-off square', () => {
+    const squares: Record<string, Piece | null> = { e2: Piece.create('p', 'pawn', 'white', 'e2'), e1: Piece.create('k', 'king', 'white', 'e1') };
+    const active: Square[] = [];
+    for (const f of 'abcdefgh') for (let r = 1; r <= 8; r++) if (`${f}${r}` !== 'e3') active.push(`${f}${r}` as Square);
+    const game = new Game(new BoardClass(squares, active, 8, 8));
+    assert.equal(game.makeMove('e2', 'e4'), false);
+    assert.equal(game.makeMove('e2', 'e3'), false);
+});
+
+// --- N7: pawns that are custom pieces still take en passant ----------------------------------
+const NAMED_PAWN = [
+    { id: 'a', result: 'allow', type: 'run', conditions: [{ id: '1', variable: 'diffY', operator: '===', value: 1 }, { id: '2', variable: 'absDiffX', operator: '===', value: 0 }, { id: '3', variable: 'diffX', variableVariable: 'targetEmpty', operator: '===', value: 1 }] },
+    { id: 'b', result: 'allow', type: 'run', conditions: [{ id: '1', variable: 'diffY', operator: '===', value: 2 }, { id: '2', variable: 'absDiffX', operator: '===', value: 0 }, { id: '3', variable: 'diffX', variableVariable: 'targetEmpty', operator: '===', value: 1 }, { id: '4', variable: 'diffX', variableVariable: 'hasMoved', operator: '===', value: 0 }] },
+    { id: 'c', result: 'allow', type: 'jump', conditions: [{ id: '1', variable: 'diffY', operator: '===', value: 1 }, { id: '2', variable: 'absDiffX', operator: '===', value: 1 }, { id: '3', variable: 'diffX', variableVariable: 'targetEnemy', operator: '===', value: 1 }] },
+];
+check('a custom piece named Pawn takes en passant, and can be taken that way', () => {
+    const customPawn = (square: Square, color: 'white' | 'black') => Piece.create(`${square}_${color}_pawn`, 'Pawn', color, square, NAMED_PAWN, [], 'Pawn');
+    const game = new Game(new BoardClass({
+        e1: Piece.create('wk', 'king', 'white', 'e1'), e8: Piece.create('bk', 'king', 'black', 'e8'),
+        e5: customPawn('e5', 'white'), d7: customPawn('d7', 'black'),
+    }, undefined, 8, 8));
+    game.getBoard().setTurn('black');
+    play(game, 'd7-d5', 'e5-d6');
+    assert.equal(type(game, 'd6'), 'Pawn');
+    assert.equal(type(game, 'd5'), null, 'the custom pawn that moved two squares is gone');
+    // and a standard pawn takes a custom one the same way
+    const game3 = new Game(new BoardClass({
+        e1: Piece.create('wk', 'king', 'white', 'e1'), e8: Piece.create('bk', 'king', 'black', 'e8'),
+        e5: Piece.create('wp', 'pawn', 'white', 'e5'), d7: customPawn('d7', 'black'),
+    }, undefined, 8, 8));
+    game3.getBoard().setTurn('black');
+    play(game3, 'd7-d5', 'e5-d6');
+    assert.equal(type(game3, 'd5'), null);
+});
+
+// --- N9: castling needs the king at home and its rook ------------------------------------------
+check('a king away from its own back rank does not castle', () => {
+    const game = gameWith([['d4', 'white', 'king'], ['h4', 'white', 'rook'], ['e8', 'black', 'king']]);
+    assert.equal(game.makeMove('d4', 'f4'), false);
+    const home = gameWith([['e1', 'white', 'king'], ['h1', 'white', 'rook'], ['e8', 'black', 'king']]);
+    assert.equal(home.makeMove('e1', 'g1'), true);
+    const black = gameWith([['e1', 'white', 'king'], ['e8', 'black', 'king'], ['h8', 'black', 'rook']]);
+    black.getBoard().setTurn('black');
+    assert.equal(black.makeMove('e8', 'g8'), true);
+    assert.equal(type(black, 'f8'), 'rook');
+});
+
+// --- N8: board sizes are limited ----------------------------------------------------------------
+check('a board is never bigger than MAX_BOARD_SIZE', () => {
+    assert.equal(MAX_BOARD_SIZE, 32);
+    const huge = new BoardClass({}, undefined, 100000, 100000);
+    assert.equal(huge.width, MAX_BOARD_SIZE);
+    assert.equal(huge.height, MAX_BOARD_SIZE);
+    assert.equal(Object.keys(huge.getSquares()).length, MAX_BOARD_SIZE * MAX_BOARD_SIZE);
+    assert.equal(new BoardClass({}, undefined, 0, -3).width, 1);
+    assert.equal(new BoardClass({}, undefined, NaN, undefined as any).height, 8);
+    assert.equal(clampBoardSize('12'), 12);
 });
 
 console.log(`\n${passed} passed`);

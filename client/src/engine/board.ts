@@ -1,7 +1,7 @@
 import { Square, SquareState } from './types';
 import { Piece, Pawn, Rook, Knight, Bishop, Queen, King, CustomPiece } from './piece';
 import { BoardStateManager } from './state';
-import { toCoords, toSquare } from './utils';
+import { toCoords, toSquare, clampBoardSize } from './utils';
 import { GridType } from '../lib/grid/GridType';
 import { SquareGrid } from '../lib/grid/SquareGrid';
 import { HexGrid } from '../lib/grid/HexGrid';
@@ -51,10 +51,12 @@ export class BoardClass {
     // moved or something was captured, for the draw by repetition and by the 50-move rule
     private positionHistory: string[] = [];
     private halfmoveClock = 0;
+    // Set while simulateMove plays a move: nothing is saved for undo
+    private simulating = false;
 
     constructor(initialPieces?: Record<Square, Piece | null>, activeSquares?: Square[], width: number = 8, height: number = 8, gridType: 'square' | 'hex' = 'square', squareLogic?: Record<Square, SquareLogic>) {
-        this.width = width;
-        this.height = height;
+        this.width = width = clampBoardSize(width);
+        this.height = height = clampBoardSize(height);
         this.gridType = gridType;
         this.grid = gridType === 'hex' ? new HexGrid() : new SquareGrid();
         const squares = this.ensureAllSquares(
@@ -319,8 +321,12 @@ export class BoardClass {
         return null;
     }
 
+    /**
+     * A pawn for en passant and the 50-move rule: by type, like castling goes by "king", so a custom
+     * piece called Pawn (a preset pawn, say) takes and is taken en passant like a standard one.
+     */
     private isPlainPawn(piece: Piece | null): boolean {
-        return !!piece && piece.type.toLowerCase() === 'pawn' && !(piece instanceof CustomPiece && piece.rules.length > 0);
+        return !!piece && piece.type.toLowerCase() === 'pawn';
     }
 
     /**
@@ -361,6 +367,8 @@ export class BoardClass {
         const [fromX, fromY] = toCoords(from);
         const [toX, toY] = toCoords(to);
         if (fromY !== toY || Math.abs(toX - fromX) !== 2) return null;
+        // Only a king on its own back rank castles
+        if (fromY !== (king.color === 'white' ? 0 : this.height - 1)) return null;
 
         const direction = toX > fromX ? 1 : -1;
         for (let x = fromX + direction; x >= 0 && x < this.width; x += direction) {
@@ -407,6 +415,24 @@ export class BoardClass {
             }
             return moved;
         } finally {
+            LogicRunner.setEffectExecutor(previous);
+        }
+    }
+
+    /**
+     * Plays a move on this board only to see what it does, so nothing is kept for it: no undo
+     * snapshot, no position for the repetition rule and no half-move clock. Meant for a copy of
+     * the board (clone) that is thrown away afterwards. Same result as movePiece.
+     */
+    simulateMove(from: Square, to: Square, promotion?: string): boolean {
+        const executor = new EffectExecutor();
+        const previous = LogicRunner.getEffectExecutor();
+        LogicRunner.setEffectExecutor(executor);
+        this.simulating = true;
+        try {
+            return this.performMove(from, to, promotion, false, executor);
+        } finally {
+            this.simulating = false;
             LogicRunner.setEffectExecutor(previous);
         }
     }
@@ -490,7 +516,7 @@ export class BoardClass {
 
             if (!force && destinationPiece && destinationPiece.color === piece.color) {
                 console.warn(`[Engine] Move rejected: Cannot capture own pieces (${piece.color} at ${from} vs ${destinationPiece.color} at ${to})`);
-                this.snapshots.pop();
+                this.dropSnapshot();
                 return false;
             }
 
@@ -662,7 +688,7 @@ export class BoardClass {
 
                 // Default: Jump Back (move denied, attacker returns to origin)
                 console.warn(`[Engine] Move rejected by logic: ${from} -> ${to} (preventAction: ${preventAction})`);
-                this.snapshots.pop();
+                this.dropSnapshot();
                 return false;
             }
 
@@ -773,7 +799,8 @@ export class BoardClass {
         const squares = this.getSquares();
         for (const s in squares) {
             const piece = squares[s as Square];
-            if (piece && (piece as any).isCustom) {
+            // Only logic with an "on threat" trigger reacts to being threatened
+            if (piece && (piece as any).isCustom && (piece as CustomPiece).logic.some(b => b?.type === 'trigger' && b.id === 'on-threat')) {
                 const opponentColor = piece.color === 'white' ? 'black' : 'white';
                 // Find potential attackers
                 for (const attackerPos in squares) {
@@ -832,7 +859,7 @@ export class BoardClass {
         clonedBoard.stateManager = this.stateManager.clone();
         clonedBoard.pieceDefinitions = this.pieceDefinitions;
         // Square logic changes as it runs (variables), so a copy that is played on needs its own
-        clonedBoard.squareLogic = JSON.parse(JSON.stringify(this.squareLogic));
+        clonedBoard.squareLogic = Object.keys(this.squareLogic).length > 0 ? JSON.parse(JSON.stringify(this.squareLogic)) : {};
         for (const square in this.squareStates) {
             const state = this.squareStates[square];
             clonedBoard.squareStates[square] = { tags: new Set(state.tags), disabled: state.disabled, customProps: { ...state.customProps } };
@@ -855,7 +882,12 @@ export class BoardClass {
         halfmoveClock: number;
     }> = [];
 
+    private dropSnapshot() {
+        if (!this.simulating) this.snapshots.pop();
+    }
+
     private saveSnapshot() {
+        if (this.simulating) return;
         const currentSquares = this.getSquares();
         const squaresCopy: Record<Square, Piece | null> = {} as any;
         const pieceVariables: Record<string, Record<string, any>> = {};

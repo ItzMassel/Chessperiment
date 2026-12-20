@@ -12,10 +12,13 @@
  */
 
 import { v4 as uuidv4 } from 'uuid';
+import { MAX_BOARD_SIZE } from '../engine/utils';
 
 export interface PresetMoveCondition {
     id: string;
     variable: 'diffX' | 'diffY' | 'absDiffX' | 'absDiffY';
+    /** When set, this named quantity is compared instead of `variable` (see CustomPiece.isValidLegacyMove). */
+    variableVariable?: string;
     operator: '===' | '>' | '<' | '>=' | '<=';
     value: number;
     logic?: 'AND' | 'OR';
@@ -30,6 +33,11 @@ export interface PresetMoveRule {
 
 function cond(variable: PresetMoveCondition['variable'], operator: PresetMoveCondition['operator'], value: number, logic?: 'AND' | 'OR'): PresetMoveCondition {
     return { id: uuidv4(), variable, operator, value, logic };
+}
+
+/** A yes/no question about the move (targetEmpty, targetEnemy, hasMoved) that must come out as `answer`. */
+function question(name: 'targetEmpty' | 'targetEnemy' | 'hasMoved', answer: 0 | 1, logic?: 'AND' | 'OR'): PresetMoveCondition {
+    return { id: uuidv4(), variable: 'diffX', variableVariable: name, operator: '===', value: answer, logic };
 }
 
 function rule(conditions: PresetMoveCondition[], result: 'allow' | 'disallow' = 'allow', type: 'run' | 'jump' = 'jump'): PresetMoveRule {
@@ -83,7 +91,7 @@ const rookPreset: PresetMoveRule[] = [
 // matching specific distances since |ΔX|===|ΔY| requires cross-variable comparison
 // which the editor doesn't support. So there is one rule per distance, up to the longest
 // diagonal of the biggest board the editor makes (32 x 32).
-export const MAX_BOARD_SIZE = 32;
+export { MAX_BOARD_SIZE };
 const bishopPreset: PresetMoveRule[] = Array.from({ length: MAX_BOARD_SIZE - 1 }, (_, i) => {
     const dist = i + 1; // 1..31
     return rule(
@@ -101,16 +109,16 @@ const knightPreset: PresetMoveRule[] = [
 ];
 
 // ─── PAWN ────────────────────────────────────────────
-// Forward 1 (ΔY = 1 for the piece's color, ΔX = 0)
-// Note: diffY is automatically adjusted by the engine based on piece color
+// Like a standard pawn: forward onto an empty square, two squares forward while it has not moved
+// (the square in between must be empty too), and diagonally forward only to capture.
+// diffY is automatically adjusted by the engine based on piece color
 const pawnPreset: PresetMoveRule[] = [
     // Forward 1 step
-    rule([cond('diffY', '===', 1), cond('absDiffX', '===', 0)], 'allow', 'run'),
-    // Forward 2 from start – the engine doesn't check "has not moved" in custom rules,
-    // so this is an approximation. Players can refine with advanced logic.
-    rule([cond('diffY', '===', 2), cond('absDiffX', '===', 0)], 'allow', 'run'),
+    rule([cond('diffY', '===', 1, 'AND'), cond('absDiffX', '===', 0, 'AND'), question('targetEmpty', 1)], 'allow', 'run'),
+    // Forward 2 from start: 'run' checks the square in between
+    rule([cond('diffY', '===', 2, 'AND'), cond('absDiffX', '===', 0, 'AND'), question('targetEmpty', 1, 'AND'), question('hasMoved', 0)], 'allow', 'run'),
     // Diagonal capture (forward-left and forward-right)
-    rule([cond('diffY', '===', 1), cond('absDiffX', '===', 1)], 'allow', 'jump'),
+    rule([cond('diffY', '===', 1, 'AND'), cond('absDiffX', '===', 1, 'AND'), question('targetEnemy', 1)], 'allow', 'jump'),
 ];
 
 // ─── EXPORTS ─────────────────────────────────────────

@@ -202,3 +202,17 @@ test('B11: transforming into a custom piece gives it its moves', () => {
   assert.equal(moved.type.toLowerCase(), 'hopper');
   assert.equal(moved.isValidMove('d3' as Square, 'd4' as Square, board), true);
 });
+
+// N2: an "on var" trigger whose block changes the variable it listens to must not run for ever
+test('N2: an on-var block that changes its own variable runs once per change', () => {
+  const board = new BoardClass({}, undefined, 8, 8);
+  const piece = put(board, 'd2', 'white', [
+    trigger('on-move', 'a'),
+    effect('a', 'modify-var', { varName: 'n', op: '+=', value: 1 }),
+    trigger('on-var', 'b', { varName: 'n', op: '>=', value: 1 }),
+    effect('b', 'modify-var', { varName: 'n', op: '+=', value: 1 }),
+  ]);
+  piece.executeLogic('on-move', {}, board);
+  // +1 by the move, +1 by the on-var block that reacted to it; its own change does not fire it again
+  assert.equal(piece.variables.n, 2);
+});
