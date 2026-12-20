@@ -118,6 +118,8 @@ export default async function PrivacyPolicy({ params }: { params: Promise<{ loca
                 <p className={styles.text}>{t("reportText")}</p>
                 <h3 className={styles.subheading}>{t("surveySubheading")}</h3>
                 <p className={styles.text}>{t("surveyText")}</p>
+                <h3 className={styles.subheading}>{t("discordSubheading")}</h3>
+                <p className={styles.text}>{t("discordText")}</p>
             </section>
 
             <section className={styles.section}>
