@@ -118,6 +118,18 @@ export async function getCreatorMarketplaceItems(handle: string): Promise<Market
   return rows.map(rowToMarketplaceItem);
 }
 
+/** Id of a listing this creator already published from the given source, if any. */
+export async function findPublishedBySource(
+  creatorHandle: string,
+  sourceType: string,
+  sourceId: string
+): Promise<string | null> {
+  const [row] = await db.select({ id: mi.id }).from(mi)
+    .where(and(eq(mi.creatorHandle, creatorHandle), eq(mi.sourceType, sourceType), eq(mi.sourceId, sourceId)))
+    .limit(1);
+  return row?.id ?? null;
+}
+
 // ==================== MUTATIONS ====================
 
 export async function createMarketplaceItem(item: Omit<MarketplaceItem, 'id' | 'rating' | 'reviewCount' | 'isNew' | 'stars_total' | 'stars_count' | 'views' | 'forkCount' | 'date_published'>): Promise<string> {
@@ -273,6 +285,14 @@ export async function hasUserReviewed(marketplaceItemId: string, userId: string)
 }
 
 // ==================== REPORTS ====================
+
+/** True if this user already has a still-open (status 'new') report for the item. */
+export async function hasOpenReport(reporterUserId: string, marketplaceId: string): Promise<boolean> {
+  const rows = await db.select({ id: mrep.id }).from(mrep)
+    .where(and(eq(mrep.reporterUserId, reporterUserId), eq(mrep.marketplaceId, marketplaceId), eq(mrep.status, 'new')))
+    .limit(1);
+  return rows.length > 0;
+}
 
 export async function createReport(report: {
   marketplaceId: string;

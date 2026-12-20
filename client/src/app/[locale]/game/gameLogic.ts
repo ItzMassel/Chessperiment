@@ -75,3 +75,19 @@ export function isLegalPromotion(fen: string, from: string, to: string): boolean
     return false;
   }
 }
+
+/**
+ * How a finished game looks to one side. `result` is the server's: "w", "b" or "0" (draw).
+ * A spectator (no colour) gets null: no win or loss banner.
+ */
+export function outcomeForSide(result: string | null | undefined, side: string | null | undefined): "win" | "loss" | "draw" | null {
+  if (result === "0") return "draw";
+  if (result !== "w" && result !== "b") return null;
+  if (side !== "white" && side !== "black") return null;
+  return (result === "w") === (side === "white") ? "win" : "loss";
+}
+
+/** The room code in what somebody typed or pasted (a bare code or a share link). */
+export function roomCodeFromInput(input: string): string {
+  return input.trim().replace(/^.*\/game\//i, "").replace(/[?#].*$/, "").replace(/[^A-Za-z0-9_-]/g, "");
+}

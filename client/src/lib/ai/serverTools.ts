@@ -1,6 +1,7 @@
 import { Job } from './jobStore';
 import { getProject, saveProject } from '@/db';
 import { BLOCK_TEMPLATES } from './blockTemplates';
+import { validateProjectInput } from '@/lib/project-validation';
 
 const SERVER_TOOL_NAMES = new Set([
   'get_project_state',
@@ -52,6 +53,8 @@ export async function executeServerTool(
       const updates: Record<string, string> = {};
       if (args.name) updates.name = args.name;
       if (args.description !== undefined) updates.description = args.description;
+      const invalid = validateProjectInput(updates);
+      if (invalid) return JSON.stringify({ error: invalid });
       await saveProject({ ...project, ...updates });
       return JSON.stringify({ success: true });
     }

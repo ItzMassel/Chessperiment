@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Chess } from "chess.js";
-import { truncateHistory, findRewindIndex, computeCaptures, isLegalPromotion, START_FEN } from "./gameLogic";
+import { truncateHistory, findRewindIndex, computeCaptures, isLegalPromotion, outcomeForSide, roomCodeFromInput, START_FEN } from "./gameLogic";
 
 function play(sans: string[]) {
   const c = new Chess();
@@ -75,4 +75,23 @@ test("isLegalPromotion", () => {
   assert.equal(isLegalPromotion(fen, "h7", "h8"), false); // not the mover's piece
   assert.equal(isLegalPromotion("garbage", "a7", "a8"), false);
   assert.equal(isLegalPromotion(START_FEN, "e2", "e4"), false); // not a promotion
+});
+
+test("outcomeForSide tells win, loss and draw per side", () => {
+  assert.equal(outcomeForSide("w", "white"), "win");
+  assert.equal(outcomeForSide("w", "black"), "loss");
+  assert.equal(outcomeForSide("b", "black"), "win");
+  assert.equal(outcomeForSide("0", "white"), "draw");
+});
+
+test("outcomeForSide gives spectators and unknown results nothing", () => {
+  assert.equal(outcomeForSide("w", null), null);
+  assert.equal(outcomeForSide("w", ""), null);
+  assert.equal(outcomeForSide(null, "white"), null);
+});
+
+test("roomCodeFromInput takes a bare code or a share link", () => {
+  assert.equal(roomCodeFromInput(" AB12CD34 "), "AB12CD34");
+  assert.equal(roomCodeFromInput("https://chessperiment.app/en/game/AB12CD34?mode=join"), "AB12CD34");
+  assert.equal(roomCodeFromInput("AB 12/../x"), "AB12x");
 });

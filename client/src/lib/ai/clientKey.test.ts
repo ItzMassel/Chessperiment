@@ -44,3 +44,10 @@ test('sanitize enforces limits', () => {
   many.push({ role: 'user', content: 'last' });
   assert.equal(sanitizeClientMessages(many).length, 60);
 });
+
+test('getTrustedClientIp reads the env configuration', async () => {
+  const { getTrustedClientIp } = await import('./clientKey');
+  assert.equal(getTrustedClientIp(h({ 'x-real-ip': '9.9.9.9', 'x-forwarded-for': '6.6.6.6, 1.2.3.4' }), { AI_TRUSTED_IP_HEADER: 'x-real-ip' }), '9.9.9.9');
+  assert.equal(getTrustedClientIp(h({ 'x-forwarded-for': '6.6.6.6, 1.2.3.4, 10.0.0.1' }), { AI_TRUSTED_PROXY_HOPS: '2' }), '1.2.3.4');
+  assert.equal(getTrustedClientIp(h({}), {}), 'unknown');
+});

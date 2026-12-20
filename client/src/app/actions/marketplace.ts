@@ -9,6 +9,8 @@ import { MarketplaceItem, Review } from "@/lib/marketplace-types";
 import { LIMITS, escapeHtml, isValidRating, isValidPhotoUrl, cleanText, buildSearchKeywords } from "@/lib/marketplace-validation";
 import { snapshotDocument, snapshotPieceSet, snapshotFor } from "@/lib/marketplace-snapshot";
 import { shouldCountView } from "@/lib/view-throttle";
+import { getTrustedClientIp } from "@/lib/ai/clientKey";
+import { rateLimit } from "@/lib/rate-limit";
 import {
   getProject,
   getProjectById,
@@ -37,8 +39,12 @@ import {
   getCreatorMarketplaceItems,
   getFollowerIds,
   createReport,
+  findPublishedBySource,
+  hasOpenReport,
   searchMarketplaceItems,
 } from "@/db";
+
+const publishing = new Set<string>();
 
 type PublishPayload =
     | { type: 'game'; projectId: string }
@@ -164,21 +170,37 @@ export async function publishToMarketplace(
             itemType,
         ]);
 
-        // config_data is the snapshot of the source at publish time (without the owner's user id):
-        // later edits or deletion of the source never change what is published.
-        const marketplaceId = await createMarketplaceItem({
-            title: finalTitle,
-            description: finalDescription || "No description provided.",
-            creator_handle: creator.handle,
-            type: itemType,
-            imageUrl: "",
-            searchKeywords,
-            preview_config,
-            config_data,
-            sourceType,
-            sourceId,
-        });
+        // The same source cannot be published twice (double clicks, repeated requests): delete
+        // or edit the existing listing instead. `publishing` closes the gap between the check
+        // and the insert for concurrent requests on this server instance.
+        const publishKey = `${userId}:${sourceType}:${sourceId}`;
+        if (publishing.has(publishKey)) {
+            return { success: false, error: "This is already being published." };
+        }
+        publishing.add(publishKey);
+        let marketplaceId: string;
+        try {
+            if (await findPublishedBySource(creator.handle, sourceType!, sourceId)) {
+                return { success: false, error: "You have already published this. Edit or delete the existing listing first." };
+            }
+            marketplaceId = await createMarketplaceItem({
+                title: finalTitle,
+                description: finalDescription || "No description provided.",
+                creator_handle: creator.handle,
+                type: itemType,
+                imageUrl: "",
+                searchKeywords,
+                preview_config,
+                config_data,
+                sourceType,
+                sourceId,
+            });
+        } finally {
+            publishing.delete(publishKey);
+        }
 
+        // config_data (above) is the snapshot of the source at publish time (without the owner's
+        // user id): later edits or deletion of the source never change what is published.
         const followerIds = await getFollowerIds(userId);
         await createNotificationsForUsers(
             followerIds,
@@ -212,7 +234,7 @@ export async function incrementView(marketplaceId: string) {
         let viewer = session?.user?.id ? `u:${session.user.id}` : '';
         if (!viewer) {
             const h = await headers();
-            const ip = h.get('x-forwarded-for')?.split(',')[0]?.trim() || h.get('x-real-ip') || 'anon';
+            const ip = getTrustedClientIp((name) => h.get(name));
             viewer = `ip:${ip}`;
         }
         if (!shouldCountView(viewer, marketplaceId)) return;
@@ -363,6 +385,9 @@ export async function forkMarketplaceItem(marketplaceId: string) {
     const session = await auth();
     const userId = session?.user?.id;
     if (!userId) return { success: false, error: "Unauthorized" };
+    if (!rateLimit(`fork:user:${userId}`, 30, 60 * 60 * 1000)) {
+        return { success: false, error: "Too many forks. Please try again later." };
+    }
 
     try {
         let item = await getMarketplaceItem(marketplaceId, { withConfig: true });
@@ -539,9 +564,18 @@ export async function reportMarketplaceItem(
     const cleanDetails = cleanText(details ?? '', LIMITS.reportDetails);
     if (cleanDetails === null) return { success: false, error: `Details can be at most ${LIMITS.reportDetails} characters.` };
 
+    if (!rateLimit(`report:user:${userId}`, 5, 60 * 60 * 1000)) {
+        return { success: false, error: "Too many reports. Please try again later." };
+    }
+
     try {
         const item = await getMarketplaceItem(marketplaceId);
         if (!item) return { success: false, error: "Item not found" };
+
+        // One open report per user and item (a repeat would only spam the admin mailbox).
+        if (await hasOpenReport(userId, marketplaceId)) {
+            return { success: false, error: "You have already reported this item." };
+        }
 
         const reporter = await getCreatorProfile(userId);
         const reporterEmail = session?.user?.email || '';

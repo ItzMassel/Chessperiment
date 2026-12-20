@@ -40,6 +40,10 @@ const getOpenAI = () => {
 };
 
 const TOKEN_BUDGET = 400_000;
+// Hard stops for the tool loop, besides the token budget: a model that keeps calling tools
+// (or a stuck client) must not keep a job - and its LLM spend - alive indefinitely.
+const MAX_ROUNDS = 25;
+const MAX_JOB_MS = 20 * 60 * 1000;
 const GENERIC_ERROR = 'The AI assistant ran into a problem. Please try again.';
 const CLIENT_TOOL_TIMEOUT_MS = 5 * 60 * 1000;
 
@@ -51,8 +55,25 @@ function parseToolArgs(raw: string | object): Record<string, any> {
 export async function runJob(job: Job): Promise<void> {
   try {
     job.status = 'running';
+    const startedAt = Date.now();
+    let rounds = 0;
 
     while (true) {
+      if (rounds >= MAX_ROUNDS || Date.now() - startedAt >= MAX_JOB_MS) {
+        const limitMsg: AIMessage = {
+          id: uuidv4(),
+          role: 'assistant',
+          content: rounds >= MAX_ROUNDS
+            ? `⚠️ Stopped after ${MAX_ROUNDS} steps to avoid runaway usage. Send a new message to continue.`
+            : `⚠️ Stopped after ${Math.round(MAX_JOB_MS / 60000)} minutes. Send a new message to continue.`,
+          timestamp: Date.now(),
+        };
+        job.chatMessages.push(limitMsg);
+        emitJobEvent(job, 'chat_message', limitMsg);
+        break;
+      }
+      rounds++;
+
       const systemPrompt = buildSystemPrompt(null, job.currentPage);
       const tools = getToolsForPage(job.currentPage);
 

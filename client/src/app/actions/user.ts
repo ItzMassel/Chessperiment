@@ -4,6 +4,7 @@ import 'server-only';
 import { auth } from "@/auth";
 import { deleteUserAccount, updateUserName } from "@/db";
 import { revalidatePath } from "next/cache";
+import { cleanDisplayName, PROJECT_LIMITS } from "@/lib/project-validation";
 
 export async function deleteUserAccountAction() {
     const session = await auth();
@@ -17,10 +18,11 @@ export async function updateUserNameAction(newName: string) {
     const session = await auth();
     if (!session?.user?.id) throw new Error("Unauthorized");
 
-    if (!newName || newName.trim().length === 0) {
-        throw new Error("Name cannot be empty");
+    const name = cleanDisplayName(newName);
+    if (!name) {
+        throw new Error(`Name must be 1-${PROJECT_LIMITS.displayName} characters`);
     }
 
-    await updateUserName(session.user.id, newName.trim());
+    await updateUserName(session.user.id, name);
     revalidatePath("/profile");
 }

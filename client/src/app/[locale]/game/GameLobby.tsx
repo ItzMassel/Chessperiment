@@ -1,6 +1,7 @@
 "use client";
 import React, { useState } from 'react';
 import { useTranslations } from 'next-intl';
+import { roomCodeFromInput } from './gameLogic';
 import { Users, Search, Plus, LogIn, Monitor, X, Copy, Check, Sparkles, UserRound } from 'lucide-react';
 
 interface GameLobbyProps {
@@ -29,7 +30,8 @@ export default function GameLobby({
     const [joinError, setJoinError] = useState("");
 
     const handleJoin = () => {
-        const code = roomInput.trim();
+        // A pasted share link works as well as the bare code
+        const code = roomCodeFromInput(roomInput);
         if (code.length < 4) { setJoinError(t('invalidRoomCode')); return; }
         if (!isConnected) { setJoinError(t('connecting')); return; }
         setJoinError("");
@@ -141,7 +143,7 @@ export default function GameLobby({
                             onChange={(e) => { setRoomInput(e.target.value.toUpperCase()); setJoinError(""); }}
                             onKeyDown={(e) => { if (e.key === 'Enter') handleJoin(); }}
                             placeholder={t('enterCode')}
-                            maxLength={8}
+                            maxLength={80}
                             className="flex-1 bg-stone-50 dark:bg-stone-950/50 border border-stone-200 dark:border-white/10 rounded-2xl px-6 py-4 text-stone-900 dark:text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all uppercase font-mono text-xl tracking-[0.3em] placeholder:tracking-normal placeholder:font-sans placeholder:text-stone-400 dark:placeholder:text-stone-600"
                         />
                         <button

@@ -30,45 +30,62 @@ function rowToProject(row: any): Project {
   };
 }
 
+/** Parses a stored/serialised custom piece `logic` value (string or already an object). */
+function normalizeCustomPieces(pieces: Project['customPieces']) {
+  return pieces.map(p => ({
+    ...p,
+    logic: typeof p.logic !== 'string' ? p.logic : JSON.parse(p.logic),
+  }));
+}
+
 /**
  * Inserts a project without an id, otherwise updates it. `project.userId` must come from the
  * session (or another trusted source): an update only matches a row that user already owns.
+ * An update only writes the fields that are actually given (not `undefined`), so a partial
+ * project cannot reset e.g. the star flag, the fork source or the custom pieces.
  */
 export async function saveProject(project: Project): Promise<string> {
-  const data = {
-    userId: project.userId,
-    name: project.name || 'Untitled Project',
-    description: project.description || '',
-    isStarred: project.isStarred || false,
-    forkedFrom: project.forkedFrom || null,
-    rows: project.rows || 8,
-    cols: project.cols || 8,
-    gridType: project.gridType || 'square',
-    activeSquares: project.activeSquares || [],
-    placedPieces: project.placedPieces || {},
-    customPieces: (project.customPieces || []).map(p => ({
-      ...p,
-      pixelsWhite: Array.isArray(p.pixelsWhite) ? p.pixelsWhite : p.pixelsWhite,
-      pixelsBlack: Array.isArray(p.pixelsBlack) ? p.pixelsBlack : p.pixelsBlack,
-      logic: typeof p.logic !== 'string' ? p.logic : JSON.parse(p.logic),
-    })),
-    squareLogic: project.squareLogic || {},
-    updatedAt: new Date(),
-  };
-
   if (project.id) {
+    const data: Record<string, unknown> = { updatedAt: new Date() };
+    if (project.name !== undefined) data.name = project.name || 'Untitled Project';
+    if (project.description !== undefined) data.description = project.description || '';
+    if (project.isStarred !== undefined) data.isStarred = !!project.isStarred;
+    if (project.forkedFrom !== undefined) data.forkedFrom = project.forkedFrom || null;
+    if (project.rows !== undefined) data.rows = project.rows || 8;
+    if (project.cols !== undefined) data.cols = project.cols || 8;
+    if (project.gridType !== undefined) data.gridType = project.gridType || 'square';
+    if (project.activeSquares !== undefined) data.activeSquares = project.activeSquares || [];
+    if (project.placedPieces !== undefined) data.placedPieces = project.placedPieces || {};
+    if (project.customPieces !== undefined) data.customPieces = normalizeCustomPieces(project.customPieces || []);
+    if (project.squareLogic !== undefined) data.squareLogic = project.squareLogic || {};
+
     const [row] = await db.update(projects)
       .set(data as any)
       .where(and(eq(projects.id, project.id), eq(projects.userId, project.userId)))
       .returning({ id: projects.id });
     if (!row) throw new Error('Project not found or unauthorized');
     return row.id;
-  } else {
-    const [row] = await db.insert(projects)
-      .values({ ...data, createdAt: new Date() } as any)
-      .returning({ id: projects.id });
-    return row.id;
   }
+
+  const [row] = await db.insert(projects)
+    .values({
+      userId: project.userId,
+      name: project.name || 'Untitled Project',
+      description: project.description || '',
+      isStarred: project.isStarred || false,
+      forkedFrom: project.forkedFrom || null,
+      rows: project.rows || 8,
+      cols: project.cols || 8,
+      gridType: project.gridType || 'square',
+      activeSquares: project.activeSquares || [],
+      placedPieces: project.placedPieces || {},
+      customPieces: normalizeCustomPieces(project.customPieces || []),
+      squareLogic: project.squareLogic || {},
+      updatedAt: new Date(),
+      createdAt: new Date(),
+    } as any)
+    .returning({ id: projects.id });
+  return row.id;
 }
 
 export async function getUserProjects(userId: string): Promise<Project[]> {

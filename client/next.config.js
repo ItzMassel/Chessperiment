@@ -83,18 +83,10 @@ const nextConfig = {
             key: "Strict-Transport-Security",
             value: "max-age=63072000; includeSubDomains; preload",
           },
-          {
-            key: "Access-Control-Allow-Origin",
-            value: "*",
-          },
-          {
-            key: "Access-Control-Allow-Methods",
-            value: "GET, POST, PUT, DELETE, OPTIONS",
-          },
-          {
-            key: "Access-Control-Allow-Headers",
-            value: "Content-Type, Authorization",
-          },
+          // No Access-Control-Allow-* here on purpose: pages, static assets and fonts are only
+          // used same-origin (the www host redirects to the apex; the realtime server and the
+          // Stockfish worker don't load assets from this origin), and "*" on page routes only
+          // widens what other sites can read. Add a narrow rule below if a cross-origin use appears.
         ],
       },
       {

@@ -243,6 +243,10 @@ export async function deletePieceSet(setId: string, userId: string): Promise<voi
   const pieces = await getSetPieces(setId, userId);
   await db.transaction(async (tx) => {
     await detachMarketplaceSource('pieceSet', setId, snapshotPieceSet(set as any, pieces as any[]), tx);
+    // The pieces stay in the user's library, just no longer pointing at the deleted set.
+    await tx.update(customPieces)
+      .set({ setId: null, updatedAt: new Date() } as any)
+      .where(and(eq(customPieces.setId, setId), eq(customPieces.userId, userId)));
     await tx.delete(pieceSets)
       .where(and(eq(pieceSets.id, setId), eq(pieceSets.userId, userId)));
   });

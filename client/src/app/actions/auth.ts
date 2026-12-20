@@ -4,6 +4,7 @@ import 'server-only';
 import bcrypt from 'bcryptjs';
 import { headers } from 'next/headers';
 import { isValidEmail, rateLimit, validatePassword } from '@/lib/rate-limit';
+import { getTrustedClientIp } from '@/lib/ai/clientKey';
 import { getUserByEmail, createUserWithPassword, setUserPasswordHash, createPasswordResetToken, consumePasswordResetToken, getUserById } from '@/db/users';
 
 type ActionResult = { success: true } | { success: false; error: string };
@@ -14,7 +15,7 @@ const MAX_NAME_LENGTH = 100;
 async function getClientIp(): Promise<string> {
     try {
         const h = await headers();
-        return h.get('x-forwarded-for')?.split(',')[0]?.trim() || h.get('x-real-ip') || 'unknown';
+        return getTrustedClientIp((name) => h.get(name));
     } catch {
         return 'unknown';
     }
@@ -71,7 +72,7 @@ export async function requestPasswordResetAction(email: string): Promise<ActionR
 
         const { Resend } = await import('resend');
         const resend = new Resend(process.env.RESEND_API_KEY);
-        await resend.emails.send({
+        const { error: sendError } = await resend.emails.send({
             from: 'Chessperiment <onboarding@resend.dev>',
             to: [normalizedEmail],
             subject: 'Reset your Chessperiment password',
@@ -84,6 +85,10 @@ export async function requestPasswordResetAction(email: string): Promise<ActionR
                 </div>
             `,
         });
+        if (sendError) {
+            // The response stays generic (no enumeration), but a failed mail must not look like a success in the logs.
+            console.error('requestPasswordResetAction: reset email was NOT sent:', sendError);
+        }
         return { success: true };
     } catch (error) {
         console.error('requestPasswordResetAction error:', error);

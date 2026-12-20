@@ -32,7 +32,8 @@ export default function ClientPage({ item, reviews }: ClientPageProps) {
     };
 
     const handlePlayOnline = () => {
-        const roomId = Math.random().toString(36).substring(2, 12);
+        // Same format as the server's own codes (8 upper-case characters): the lobby join box takes exactly that
+        const roomId = Array.from({ length: 8 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.floor(Math.random() * 32)]).join('');
         router.push(`/play?marketplaceId=${item.id}&mode=online&roomId=${roomId}`);
     };
 

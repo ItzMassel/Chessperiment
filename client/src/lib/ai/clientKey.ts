@@ -38,3 +38,14 @@ export function getClientIp(
 export function buildRateLimitKey(userId: string | null | undefined, ip: string): string {
   return userId ? `user:${userId}` : `ip:${ip}`;
 }
+
+/** getClientIp configured from the AI_TRUSTED_IP_HEADER / AI_TRUSTED_PROXY_HOPS env vars. */
+export function getTrustedClientIp(
+  getHeader: (name: string) => string | null | undefined,
+  env: Record<string, string | undefined> = process.env
+): string {
+  return getClientIp(getHeader, {
+    trustedHeader: env.AI_TRUSTED_IP_HEADER,
+    trustedHops: env.AI_TRUSTED_PROXY_HOPS ? Number(env.AI_TRUSTED_PROXY_HOPS) : undefined,
+  });
+}

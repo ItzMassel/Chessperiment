@@ -14,12 +14,14 @@ import {
 } from "@/db";
 import { revalidatePath } from "next/cache";
 import { Project } from "@/types/Project";
+import { validateBoardFields, validateProjectInput } from "@/lib/project-validation";
 
-// Outside production (e.g. PR preview deploys), append the real error message so a
-// misconfigured preview environment (missing SUPABASE_DB_URL, a read-only DB connection,
-// etc.) is visible in the UI instead of silently failing behind a generic message.
+// Outside production (local dev / test builds), append the real error message so a
+// misconfigured environment (missing SUPABASE_DB_URL, a read-only DB connection, etc.) is
+// visible in the UI instead of silently failing behind a generic message. Keyed on NODE_ENV
+// (not a Vercel-only variable) so self-hosted production (pm2) never leaks DB errors to users.
 function describeServerError(error: unknown, fallback: string): string {
-    if (process.env.VERCEL_ENV === "production") return fallback;
+    if (process.env.NODE_ENV === "production") return fallback;
     const detail = error instanceof Error ? error.message : String(error);
     return `${fallback}: ${detail}`;
 }
@@ -132,9 +134,12 @@ export async function saveProjectAction(project: Project) {
     const userId = session?.user?.id;
     if (!userId) return { success: false, error: "Unauthorized" };
 
+    const invalid = validateProjectInput(project);
+    if (invalid) return { success: false, error: invalid };
+
     try {
         // Ensure userId matches session
-        const projectToSave = { ...project, userId, customPieces: project.customPieces || [] };
+        const projectToSave = { ...project, userId };
         const projectId = await saveProject(projectToSave);
         revalidatePath(`/editor/${projectId}`);
         revalidatePath("/editor");
@@ -159,6 +164,11 @@ export async function saveProjectBoardAction(projectId: string, boardData: {
     const session = await auth();
     const userId = session?.user?.id;
     if (!userId) return { success: false, error: "Unauthorized" };
+
+    const invalid = boardData?.rows === undefined || boardData?.cols === undefined || !boardData.activeSquares || !boardData.placedPieces
+        ? 'Invalid board data'
+        : validateBoardFields(boardData);
+    if (invalid) return { success: false, error: invalid };
 
     try {
         await saveProjectBoard(projectId, userId, boardData);

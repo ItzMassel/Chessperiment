@@ -30,11 +30,11 @@ jobs:
             sed -i -e '/^NEXTAUTH_URL=/d' -e '/^AUTH_URL=/d' .env.local
             [ -n "$(tail -c1 .env.local)" ] && echo >> .env.local
             printf 'NEXTAUTH_URL=https://chessperiment.app\nAUTH_URL=https://chessperiment.app\n' >> .env.local
-            npm install
+            npm ci
             npm run build
             pm2 restart chessperiment-frontend --update-env
 
             cd ../server
-            npm install
+            npm ci
             # The server's engine is built from client/src/engine; keep the old process if that fails
             npm run build && pm2 restart chessperiment-backend --update-env

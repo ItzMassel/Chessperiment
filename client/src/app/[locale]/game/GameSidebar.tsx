@@ -104,6 +104,16 @@ export default function GameSidebar({
         };
     }, [boardPieces, moveHistory, historyIndex, isViewingHistory, isCustomGame]);
 
+    // Somebody who made a room needs its code at once: show it while waiting for the opponent,
+    // and go back to the moves when the game starts
+    const prevGameStatus = useRef(gameStatus);
+    useEffect(() => {
+        const before = prevGameStatus.current;
+        prevGameStatus.current = gameStatus;
+        if (gameStatus === "waiting" && gameMode !== "local" && gameMode !== "computer") setActiveTab(tab => (tab === "moves" ? "info" : tab));
+        else if (before === "waiting" && gameStatus === "playing") setActiveTab(tab => (tab === "info" ? "moves" : tab));
+    }, [gameStatus, gameMode]);
+
     useEffect(() => {
         if (activeTab === "chat") setHasUnreadChat(false);
     }, [activeTab]);
@@ -123,15 +133,18 @@ export default function GameSidebar({
         setMsgInput("");
     };
 
-    const handleCopyRoom = async () => {
-        if (!currentRoom) return;
+    const copyToClipboard = async (text: string) => {
         try {
-            await navigator.clipboard.writeText(currentRoom);
+            await navigator.clipboard.writeText(text);
             setCopied(true);
             setTimeout(() => setCopied(false), 2000);
         } catch (err) {
             console.error('Failed to copy:', err);
         }
+    };
+
+    const handleCopyRoom = () => {
+        if (currentRoom) copyToClipboard(currentRoom);
     };
 
     const handleShareRoom = async () => {
@@ -144,7 +157,8 @@ export default function GameSidebar({
         if (navigator.share) {
             try { await navigator.share(shareData); } catch (err) { console.log('Share failed'); }
         } else {
-            handleCopyRoom();
+            // Browsers without the share sheet (most desktops): copy the link, not only the code
+            copyToClipboard(shareData.url);
         }
     };
 
@@ -379,11 +393,11 @@ export default function GameSidebar({
             {/* Global Actions */}
             <div className="p-6 border-t border-stone-200 dark:border-white/10 bg-white/30 dark:bg-black/30 backdrop-blur-sm">
                 <div className="grid grid-cols-2 gap-3">
-                    <button onClick={onResign} disabled={gameStatus !== 'playing'} className="group relative py-4 px-4 bg-red-500 text-white rounded-2xl font-black text-xs uppercase tracking-widest transition-all hover:bg-red-600 active:scale-[0.98] disabled:opacity-30 flex items-center justify-center overflow-hidden">
+                    <button onClick={onResign} disabled={gameStatus !== 'playing' || (gameMode === 'online' && !myColor)} className="group relative py-4 px-4 bg-red-500 text-white rounded-2xl font-black text-xs uppercase tracking-widest transition-all hover:bg-red-600 active:scale-[0.98] disabled:opacity-30 flex items-center justify-center overflow-hidden">
                         <span className="relative z-10">{t('Multiplayer.resign')}</span>
                         <div className="absolute inset-0 bg-linear-to-t from-black/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity" />
                     </button>
-                    <button onClick={onOfferDraw} disabled={gameStatus !== 'playing' || gameMode === 'computer'} className="group relative py-4 px-4 bg-stone-900 dark:bg-white text-white dark:text-stone-900 rounded-2xl font-black text-xs uppercase tracking-widest transition-all hover:scale-[1.02] active:scale-[0.98] disabled:opacity-30 border border-transparent hover:shadow-xl flex items-center justify-center overflow-hidden">
+                    <button onClick={onOfferDraw} disabled={gameStatus !== 'playing' || gameMode === 'computer' || (gameMode === 'online' && !myColor)} className="group relative py-4 px-4 bg-stone-900 dark:bg-white text-white dark:text-stone-900 rounded-2xl font-black text-xs uppercase tracking-widest transition-all hover:scale-[1.02] active:scale-[0.98] disabled:opacity-30 border border-transparent hover:shadow-xl flex items-center justify-center overflow-hidden">
                         <span className="relative z-10">{t('Multiplayer.offerDraw')}</span>
                         <div className="absolute inset-0 bg-linear-to-t from-white/10 to-transparent opacity-0 group-hover:opacity-100 transition-opacity" />
                     </button>
