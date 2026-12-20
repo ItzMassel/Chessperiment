@@ -2,10 +2,15 @@ name: PR Preview Deploy
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, labeled]
 
 jobs:
   deploy:
+    # A preview runs the PR's code on the production server. Pull requests Claude wrote for Discord
+    # ideas (claude/idea-*) only get one after a maintainer adds the "preview" label.
+    if: >-
+      (github.event.action != 'labeled' || github.event.label.name == 'preview') &&
+      (!startsWith(github.head_ref, 'claude/idea-') || contains(github.event.pull_request.labels.*.name, 'preview'))
     runs-on: ubuntu-latest
 
     steps:
