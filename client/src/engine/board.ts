@@ -26,6 +26,9 @@ export interface PieceDefinition {
     imageBlack?: string;
 }
 
+/** Stand-in "square" for pieces that are not on the board (bench pieces, drop origin). */
+export const BENCH_SQUARE: Square = 'bench';
+
 export class BoardClass {
     private stateManager: BoardStateManager;
     public readonly width: number;
@@ -40,8 +43,14 @@ export class BoardClass {
     public pieceDefinitions: PieceDefinition[] = [];
     /** Set by the first "win" piece logic announces; the game server ends the game on it. */
     public winner?: 'white' | 'black';
+    /**
+     * Whether the players of this board can drop pieces from the bench. Only then does the "bench"
+     * piece logic put a piece there; on any other board it just removes the piece, so nothing ends
+     * up waiting where nobody can reach it.
+     */
+    public benchEnabled = false;
 
-    constructor(initialPieces?: Record<Square, Piece | null>, activeSquares?: Square[], width: number = 8, height: number = 8, gridType: 'square' | 'hex' = 'square', squareLogic?: Record<Square, SquareLogic>) {
+    constructor(initialPieces?: Record<Square, Piece | null>, activeSquares?: Square[], width: number = 8, height: number = 8, gridType: 'square' | 'hex' = 'square', squareLogic?: Record<Square, SquareLogic>, benchPieces?: Piece[]) {
         this.width = width;
         this.height = height;
         this.gridType = gridType;
@@ -52,6 +61,9 @@ export class BoardClass {
         );
         this.stateManager = new BoardStateManager(squares, activeSquares);
         if (squareLogic) this.squareLogic = squareLogic;
+        if (benchPieces) {
+            for (const piece of benchPieces) this.addToBench(piece);
+        }
     }
 
     addEffectListener(fn: (effect: { type: string, position: Square, params?: Record<string, any> }) => void) {
@@ -511,58 +523,181 @@ export class BoardClass {
             this.stateManager.addMoveToHistory(from, to, pieceToMove.id);
             this._moveCastlingRook(from, to, pieceToMove, kingHadMoved);
 
-            // Effects that act on the piece once it has landed (a slide moves it on from `to`)
-            executor.processPhase('post-move', this);
-            executor.processPhase('blast', this);
-            // New pieces appear now, so the square the piece came from is free again
-            executor.processPhase('after-move', this);
-            // A piece that slid on, or fell off the board, is not on `to` any more
-            const landedOn = pieceToMove.position;
-            const stillOnBoard = this.getPiece(landedOn) === pieceToMove;
-
-            // Execute Square Logic: on-step
-            const squareCtx = {
-                piece: pieceToMove,
-                from, to: landedOn,
-                movePrevented: false,
-                gameWon: false,
-                winner: null as string | null
-            };
-            if (stillOnBoard) SquareLogicRunner.execute(landedOn, 'on-step', squareCtx, this);
-            
-            // Execute proximity logic for all squares that have it
-            for (const s in this.squareLogic) {
-                SquareLogicRunner.execute(s as Square, 'on-proximity', squareCtx, this);
-            }
-
-            if (squareCtx.gameWon) {
-                this.triggerEffect('win', squareCtx.winner === 'white' ? 'white_win' as any : 'black_win' as any);
-            }
-            
-            // Turn Lifecycle: Update all custom pieces for the player whose turn it is now
-            const currentTurn = this.stateManager.turn;
-            const allSquares = this.getSquares();
-            for (const s in allSquares) {
-                const p = allSquares[s as Square];
-                if (p && (p as any).isCustom && p.color === currentTurn) {
-                    (p as any).updateTurnState(this);
-                }
-            }
-
-            // Threat Detection
-            this.checkThreats();
-
-            // Whatever the turn triggers (on-turn-start, on-var...) queued runs now
-            executor.processPhase('on-move', this);
-            executor.processPhase('post-move', this);
-            executor.processPhase('blast', this);
-            executor.processPhase('after-move', this);
-            executor.processPhase('end-of-turn', this);
-            executor.clear();
-            
+            this.runPostMoveHooks(pieceToMove, from, to, executor);
             return true;
         }
         return false;
+    }
+
+    /**
+     * Everything that happens after a piece has landed on `to` and the turn has
+     * passed: effects that act on the landed piece, square logic, the next player's
+     * turn-state update, threat detection and whatever the new turn triggers. Shared
+     * by regular moves and bench drops.
+     */
+    private runPostMoveHooks(piece: Piece, from: Square, to: Square, executor: EffectExecutor): void {
+        // Effects that act on the piece once it has landed (a slide moves it on from `to`)
+        executor.processPhase('post-move', this);
+        executor.processPhase('blast', this);
+        // New pieces appear now, so the square the piece came from is free again
+        executor.processPhase('after-move', this);
+        // A piece that slid on, or fell off the board, is not on `to` any more
+        const landedOn = piece.position;
+        const stillOnBoard = this.getPiece(landedOn) === piece;
+
+        // Execute Square Logic: on-step
+        const squareCtx = {
+            piece,
+            from, to: landedOn,
+            movePrevented: false,
+            gameWon: false,
+            winner: null as string | null
+        };
+        if (stillOnBoard) SquareLogicRunner.execute(landedOn, 'on-step', squareCtx, this);
+
+        // Execute proximity logic for all squares that have it
+        for (const s in this.squareLogic) {
+            SquareLogicRunner.execute(s as Square, 'on-proximity', squareCtx, this);
+        }
+
+        if (squareCtx.gameWon) {
+            this.triggerEffect('win', squareCtx.winner === 'white' ? 'white_win' as any : 'black_win' as any);
+        }
+
+        // Turn Lifecycle: Update all custom pieces for the player whose turn it is now
+        const currentTurn = this.stateManager.turn;
+        const allSquares = this.getSquares();
+        for (const s in allSquares) {
+            const p = allSquares[s as Square];
+            if (p && (p as any).isCustom && p.color === currentTurn) {
+                (p as any).updateTurnState(this);
+            }
+        }
+
+        // Threat Detection
+        this.checkThreats();
+
+        // Whatever the turn triggers (on-turn-start, on-var...) queued runs now
+        executor.processPhase('on-move', this);
+        executor.processPhase('post-move', this);
+        executor.processPhase('blast', this);
+        executor.processPhase('after-move', this);
+        executor.processPhase('end-of-turn', this);
+        executor.clear();
+    }
+
+    // ── Bench ────────────────────────────────────────────────────────────────
+    // The bench holds pieces that are in the game but not on the board yet. A
+    // player brings one in by dropping it onto an empty square instead of moving.
+
+    /** Pieces waiting on the bench (all of them, or only one color's). */
+    getBench(color?: 'white' | 'black'): Piece[] {
+        return this.stateManager.getBench(color) as Piece[];
+    }
+
+    /** Put a piece on the bench. Its position is cleared since it is off the board. */
+    addToBench(piece: Piece): void {
+        piece.position = BENCH_SQUARE;
+        this.stateManager.addToBench(piece);
+    }
+
+    /** A piece on the board by id, also one that shares a square with another. */
+    findPieceOnBoard(...ids: string[]): Piece | null {
+        const squares = this.getSquares();
+        for (const square in squares) {
+            const found = squares[square as Square];
+            if (found && ids.includes(found.id)) return found;
+        }
+        for (const square in squares) {
+            const found = this.getSharedPieces(square as Square).find(p => ids.includes(p.id));
+            if (found) return found;
+        }
+        return null;
+    }
+
+    /** A king can only wait on its own bench: a second king for the other side would escape check. */
+    canJoinBench(piece: Piece, toColor: 'white' | 'black' = piece.color): boolean {
+        return !(this.benchEnabled && toColor !== piece.color && piece.type.toLowerCase() === 'king');
+    }
+
+    /**
+     * Take a piece off the board and put it on the bench of `toColor` (its own side by default), from
+     * where that player can drop it again. On a bench of the other side the piece changes color.
+     * Returns false if nothing happened: the piece is not on the board, or it is a king that would
+     * join the other side (check only tracks one king per side).
+     * Without a bench to put it on (see `benchEnabled`) the piece is simply removed.
+     */
+    sendToBench(piece: Piece, toColor: 'white' | 'black' = piece.color): boolean {
+        const square = piece.position;
+        const isPrimary = this.getPiece(square)?.id === piece.id;
+        const isShared = !isPrimary && this.getSharedPieces(square).some(p => p.id === piece.id);
+        if (!isPrimary && !isShared) return false;
+        if (!this.canJoinBench(piece, toColor)) return false;
+
+        if (isPrimary) this._leaveSquare(square, piece);
+        else this.stateManager.removeSharedPiece(square, piece.id);
+
+        if (!this.benchEnabled) {
+            this.triggerEffect('kill', square);
+            return true;
+        }
+
+        let benched = piece;
+        if (toColor !== piece.color) {
+            // The other side gets its own copy: the color is part of the piece
+            benched = piece.clone() as Piece;
+            benched.id = `${piece.id.replace(/_bench_\d+$/, '')}_bench_${this.getHistory().length}`;
+            benched.color = toColor;
+            if (benched instanceof CustomPiece) {
+                // The picture depends on the side
+                const definition = this.findPieceDefinition(benched.type) || this.findPieceDefinition(benched.name);
+                if (definition) benched.image = toColor === 'white' ? definition.imageWhite : definition.imageBlack;
+            }
+        }
+        this.addToBench(benched);
+        return true;
+    }
+
+    /**
+     * A pawn dropped on its promotion rank could never promote or move, so square
+     * boards don't allow it. (Hex boards have no fixed promotion rank.)
+     */
+    isDeadPawnDrop(piece: Piece, to: Square): boolean {
+        if (this.gridType !== 'square' || piece.type.toLowerCase() !== 'pawn') return false;
+        const row = toCoords(to)[1];
+        return piece.color === 'white' ? row === this.height - 1 : row === 0;
+    }
+
+    /**
+     * Drop a bench piece onto an empty, active square. This uses up the turn like
+     * a move. Only checks that the drop is physically possible; whether it is
+     * *allowed* (turn order, king safety, ...) is up to ValidatorClass.
+     */
+    dropPiece(pieceId: string, to: Square): boolean {
+        const executor = new EffectExecutor();
+        const previous = LogicRunner.getEffectExecutor();
+        LogicRunner.setEffectExecutor(executor);
+        try {
+            return this.performDrop(pieceId, to, executor);
+        } finally {
+            LogicRunner.setEffectExecutor(previous);
+        }
+    }
+
+    private performDrop(pieceId: string, to: Square, executor: EffectExecutor): boolean {
+        const piece = this.stateManager.getBench().find(p => p.id === pieceId) as Piece | undefined;
+        if (!piece) return false;
+        if (!this.isActive(to) || this.getPiece(to) !== null) return false;
+
+        this.saveSnapshot();
+        this.stateManager.removeFromBench(pieceId);
+        this.stateManager.setPiece(to, piece);
+        piece.position = to;
+        piece.hasMoved = true;
+        this.stateManager.addMoveToHistory(BENCH_SQUARE, to, piece.id);
+
+        this.runPostMoveHooks(piece, BENCH_SQUARE, to, executor);
+        return true;
     }
 
     // RulesEngine._isCastling already validated the move; here we only relocate the rook.
@@ -660,6 +795,7 @@ export class BoardClass {
         const clonedBoard = new BoardClass(undefined, undefined, this.width, this.height, this.gridType);
         clonedBoard.stateManager = this.stateManager.clone();
         clonedBoard.pieceDefinitions = this.pieceDefinitions;
+        clonedBoard.benchEnabled = this.benchEnabled;
         return clonedBoard;
     }
 
@@ -668,6 +804,7 @@ export class BoardClass {
         turn: 'white' | 'black';
         pieceVariables: Record<string, Record<string, number>>;
         sharedPieces: Record<Square, Piece[]>;
+        bench: Piece[];
     }> = [];
 
     private saveSnapshot() {
@@ -696,11 +833,14 @@ export class BoardClass {
             ) as Piece[];
         }
 
+        const benchCopy = this.getBench().map(p => (p as any).clone ? (p as any).clone() : p) as Piece[];
+
         this.snapshots.push({
             squares: squaresCopy,
             turn: this.getTurn(),
             pieceVariables,
-            sharedPieces: sharedCopy
+            sharedPieces: sharedCopy,
+            bench: benchCopy
         });
     }
 
@@ -728,6 +868,9 @@ export class BoardClass {
                     }
                 }
             }
+
+            // Restore the bench (a drop takes a piece off it)
+            if (snapshot.bench) this.stateManager.setBench(snapshot.bench);
 
             // Restore variables
             const currentSquares = this.getSquares();

@@ -55,6 +55,7 @@ const BLOCK_TEMPLATES: BlockTemplate[] = [
     { id: 'modify-var', type: 'effect', label: 'modVar', category: 'effects', color: EFFECT_SWATCH, description: 'Modifies a variable.', width: 320 },
     { id: 'move', type: 'effect', label: 'move', category: 'effects', color: EFFECT_SWATCH, description: 'Pushes this piece further along a direction after it moved. It stops in front of other pieces and never captures.', width: 320 },
     { id: 'clone', type: 'effect', label: 'clone', category: 'effects', color: EFFECT_SWATCH, description: 'Adds a new piece, where this piece came from or a set distance from it. Nothing happens if that square is not free.', width: 320 },
+    { id: 'send-to-bench', type: 'terminal', label: 'bench', category: 'effects', color: EFFECT_SWATCH, description: 'Takes a piece off the board and puts it on the bench, from where its player can drop it again. Where nobody can drop pieces (online games) it is just removed.', width: 320 },
     { id: 'kill', type: 'terminal', label: 'kill', category: 'effects', color: EFFECT_SWATCH, description: 'Removes a piece from the board.', width: 280 },
     { id: 'prevent', type: 'effect', label: 'prevent', category: 'effects', color: EFFECT_SWATCH, description: 'Prevents the move that triggered this.', width: 320 },
     { id: 'win', type: 'terminal', label: 'win', category: 'effects', color: EFFECT_SWATCH, description: 'Declares a win.', width: 180 },
