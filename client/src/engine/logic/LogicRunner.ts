@@ -15,7 +15,9 @@ export class LogicRunner {
     private static pendingTriggers: Array<{ pieceId: string, type: string, context: any }> = [];
     private static isExecuting: boolean = false;
     private static MAX_ITERATIONS = 20;
-    
+    // Most rounds one repeat block runs, so a huge number cannot freeze the game
+    private static MAX_REPEAT = 1000;
+
     // Effect executor for enqueueing effects
     private static effectExecutor: EffectExecutor | null = null;
 
@@ -441,6 +443,23 @@ export class LogicRunner {
                 const branchId = result ? block.thenChildId : block.elseChildId;
                 if (branchId) {
                     this.runBlock(piece, branchId, context, board);
+                }
+                break;
+            }
+
+            case 'repeat': {
+                // Runs the body (the blocks inside) `count` times, with the built-in "counter"
+                // variable at 1, 2, 3... A nested repeat puts the outer counter back when done.
+                const count = Math.min(Math.max(Math.trunc(Number(vals.count)) || 0, 0), this.MAX_REPEAT);
+                if (block.bodyChildId && count > 0) {
+                    const hadCounter = Object.prototype.hasOwnProperty.call(piece.variables, 'counter');
+                    const outerCounter = piece.variables['counter'];
+                    for (let i = 1; i <= count; i++) {
+                        piece.variables['counter'] = i;
+                        this.runBlock(piece, block.bodyChildId, context, board);
+                    }
+                    if (hadCounter) piece.variables['counter'] = outerCounter;
+                    else delete piece.variables['counter'];
                 }
                 break;
             }

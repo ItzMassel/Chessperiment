@@ -17,6 +17,8 @@ export class SquareLogicRunner {
     private static isExecuting: boolean = false;
     private static pendingTriggers: Array<{ squareId: Square, type: string, context: any }> = [];
     private static MAX_ITERATIONS = 20;
+    // Most rounds one repeat block runs, so a huge number cannot freeze the game
+    private static MAX_REPEAT = 1000;
 
     static execute(squareId: Square, triggerType: string, context: any, board: BoardClass) {
         const squareLogic = (board as any).squareLogic?.[squareId];
@@ -174,6 +176,29 @@ export class SquareLogicRunner {
                 const branchId = result ? block.thenChildId : block.elseChildId;
                 if (branchId) {
                     this.runBlock(squareLogic, branchId, context, board);
+                }
+                break;
+            }
+
+            case 'repeat': {
+                // 'count' is a number, or the name of an existing square variable. The body runs
+                // that many times with the built-in "counter" variable at 1, 2, 3...; a nested
+                // repeat puts the outer counter back when it is done.
+                const raw = block.socketValues?.count;
+                const rawCount = (squareLogic.variables && Object.prototype.hasOwnProperty.call(squareLogic.variables, raw))
+                    ? this.getVariableValue(squareLogic, raw)
+                    : raw;
+                const count = Math.min(Math.max(Math.trunc(Number(rawCount)) || 0, 0), this.MAX_REPEAT);
+                if (block.bodyChildId && count > 0) {
+                    if (!squareLogic.variables) squareLogic.variables = {};
+                    const hadCounter = Object.prototype.hasOwnProperty.call(squareLogic.variables, 'counter');
+                    const outerCounter = squareLogic.variables['counter'];
+                    for (let i = 1; i <= count; i++) {
+                        squareLogic.variables['counter'] = i;
+                        this.runBlock(squareLogic, block.bodyChildId, context, board);
+                    }
+                    if (hadCounter) squareLogic.variables['counter'] = outerCounter;
+                    else delete squareLogic.variables['counter'];
                 }
                 break;
             }

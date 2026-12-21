@@ -6,7 +6,8 @@ import 'blockly/blocks'; // Registers core blocks: math_number, text, variables_
 // as workspace variables so FieldVariable / variables_get can reference them.
 // "ahead" is read-only: what is on the square beyond the one this piece moves to, in its
 // direction of travel ("empty", "friend", "enemy" or "edge"). Compare it in an if block.
-export const PRESET_VARIABLES = ['x', 'y', 'answer', 'ahead'];
+// "counter" is set by a repeat block: which round (1, 2, 3...) of the loop is running.
+export const PRESET_VARIABLES = ['x', 'y', 'answer', 'ahead', 'counter'];
 
 const PIECE_TYPE_OPTIONS = ['Any', 'Pawn', 'Knight', 'Bishop', 'Rook', 'Queen', 'King'];
 
@@ -165,6 +166,12 @@ export const PIECE_BLOCK_SCHEMA: Record<string, PieceBlockSchema> = {
             { id: 'op', kind: 'select', options: ['==', '!=', '>', '<', '>=', '<='] },
             { id: 'right', kind: 'value-text', defaultValue: '' }
         ]
+    },
+    // Runs the effects inside it a number of times; the built-in "counter" variable holds
+    // which round it is (1, 2, 3...). Its body sits in the DO statement input.
+    'repeat': {
+        isTrigger: false, hasNext: true,
+        sockets: [{ id: 'count', kind: 'value-number', label: 'times', defaultValue: 3 }]
     }
 };
 
@@ -267,6 +274,9 @@ export function defineCustomPieceBlocks() {
                 if (type === 'if') {
                     this.appendStatementInput('THEN').setCheck('Effect').appendField('then');
                     this.appendStatementInput('ELSE').setCheck('Effect').appendField('else');
+                }
+                if (type === 'repeat') {
+                    this.appendStatementInput('DO').setCheck('Effect').appendField('do');
                 }
             }
         };
@@ -373,6 +383,13 @@ export function readIfBranches(block: Blockly.Block): { thenChildId?: string; el
     if (thenBlock) branches.thenChildId = thenBlock.id;
     if (elseBlock) branches.elseChildId = elseBlock.id;
     return branches;
+}
+
+/** For the 'repeat' block: id of the first block inside its DO statement input. */
+export function readRepeatBody(block: Blockly.Block): { bodyChildId?: string } {
+    if (block.type !== 'repeat') return {};
+    const body = block.getInputTargetBlock('DO');
+    return body ? { bodyChildId: body.id } : {};
 }
 
 export function getCheckFrequency(block: Blockly.Block): 'every-move' | 'every-square' {
