@@ -38,6 +38,8 @@ export type Move = {
   y: Amount;
   count?: Count;
   modifier?: "sym";
+  /** Chained moves ("a+b+c"): each one starts where the one before ended, and each is optional. */
+  then?: Move[];
 };
 /** The piece's variables (the ones its logic changes), read by variable counts. */
 export type Variables = Record<string, unknown>;
@@ -107,7 +109,11 @@ export function resolveCount(count: Count | undefined, variables?: Variables): n
 
 /** The move with its x and y worked out for the current variables, `sym` resolved when it was waiting for them. */
 function concreteMoves(move: Move, variables?: Variables): Move[] {
-  if (typeof move.x === "number" && typeof move.y === "number") return [move];
+  if (typeof move.x === "number" && typeof move.y === "number") {
+    if (move.modifier !== "sym") return [move];
+    const { modifier, ...rest } = move;
+    return symExpand(move.x, move.y).map(([sx, sy]) => ({ ...rest, x: sx, y: sy }));
+  }
   const x = Math.trunc(resolveAmount(move.x, variables)) + 0;
   const y = Math.trunc(resolveAmount(move.y, variables)) + 0;
   if (move.modifier === "sym") {
@@ -117,6 +123,39 @@ function concreteMoves(move: Move, variables?: Variables): Move[] {
   return [{ ...move, x, y }];
 }
 
+/** The squares one single move (no chain) can reach from `from`. */
+function reach(board: Board, from: Coord, color: string, move: Move, variables?: Variables): Coord[] {
+  const out: Coord[] = [];
+  const stepX = move.x as number;
+  const stepY = (move.y as number) * (color === "black" ? -1 : 1);
+  // A step of (0,0) never leaves the square; skip it so "n" cannot loop forever.
+  if (stepX === 0 && stepY === 0) return out;
+
+  const limit = move.kind === "jump" ? 1 : resolveCount(move.count, variables);
+
+  let x = from.x;
+  let y = from.y;
+  for (let step = 1; step <= limit; step++) {
+    x += stepX;
+    y += stepY;
+
+    const row = board[y];
+    if (!row || x < 0 || x >= row.length) break; // off the board
+    const cell = row[x];
+    if (cell === BLOCKED) break; // hole in the board
+    if (cell === color) break; // own piece
+
+    out.push({ x, y });
+    if (cell !== null) break; // enemy piece: capture, then stop
+  }
+  return out;
+}
+
+/**
+ * Every square the moves can end on. A move can be a chain (`then`): the next part starts where the
+ * previous one ended, and every part is optional, so stopping after any part is allowed too.
+ * A capture ends the chain. The piece's own start square counts as empty while it travels.
+ */
 export function getLegalMoves(
   board: Board,
   from: Coord,
@@ -125,32 +164,33 @@ export function getLegalMoves(
   variables?: Variables,
 ): Coord[] {
   const found = new Map<string, Coord>();
-  const forward = color === "black" ? -1 : 1;
+  const travelBoard: Board = board.map((row) => [...row]);
+  if (travelBoard[from.y]?.[from.x] !== undefined) travelBoard[from.y][from.x] = null;
 
-  for (const move of moves.flatMap((m) => concreteMoves(m, variables))) {
-    const stepX = move.x as number;
-    const stepY = (move.y as number) * forward;
-    // A step of (0,0) never leaves the square; skip it so "n" cannot loop forever.
-    if (stepX === 0 && stepY === 0) continue;
-
-    const limit = move.kind === "jump" ? 1 : resolveCount(move.count, variables);
-
-    let x = from.x;
-    let y = from.y;
-    for (let step = 1; step <= limit; step++) {
-      x += stepX;
-      y += stepY;
-
-      const row = board[y];
-      if (!row || x < 0 || x >= row.length) break; // off the board
-      const cell = row[x];
-      if (cell === BLOCKED) break; // hole in the board
-      if (cell === color) break; // own piece
-
-      found.set(`${x},${y}`, { x, y });
-      if (cell !== null) break; // enemy piece: capture, then stop
+  for (const head of moves) {
+    const parts = [head, ...(head.then ?? [])];
+    let starts: Coord[] = [from];
+    for (let i = 0; i < parts.length && starts.length > 0; i++) {
+      const next = new Map<string, Coord>();
+      for (const part of concreteMoves(parts[i], variables)) {
+        for (const start of starts) {
+          for (const square of reach(travelBoard, start, color, part, variables)) {
+            if (square.x === from.x && square.y === from.y) {
+              // back on the start square: not a move by itself, but the chain may go on from here
+              if (i < parts.length - 1) next.set(`${square.x},${square.y}`, square);
+              continue;
+            }
+            found.set(`${square.x},${square.y}`, square);
+            // capturing ends the chain
+            if (original(board, square) === null) next.set(`${square.x},${square.y}`, square);
+          }
+        }
+      }
+      starts = [...next.values()];
     }
   }
 
   return [...found.values()];
 }
+
+const original = (board: Board, c: Coord): Cell => board[c.y]?.[c.x] ?? null;
