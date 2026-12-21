@@ -12,6 +12,7 @@ jobs:
       (github.event.action != 'labeled' || github.event.label.name == 'preview') &&
       (!startsWith(github.head_ref, 'claude/idea-') || contains(github.event.pull_request.labels.*.name, 'preview'))
     runs-on: ubuntu-latest
+    timeout-minutes: 60
 
     steps:
       - name: Deploy PR Preview
@@ -21,7 +22,13 @@ jobs:
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
           envs: PR_NUMBER,PR_BRANCH
+          command_timeout: 50m
           script: |
+            # Only one preview build at a time: parallel npm install + next build ran the
+            # 7.9 GB server out of memory. The lock is released when the ssh session ends.
+            exec 9>/tmp/chessperiment-preview-build.lock
+            flock 9
+
             PR_NUMBER=${{ github.event.pull_request.number }}
             PR_BRANCH=${{ github.head_ref }}
             FRONTEND_PORT=$((4000 + PR_NUMBER))
