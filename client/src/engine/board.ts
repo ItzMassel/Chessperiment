@@ -791,6 +791,11 @@ export class BoardClass {
         return this.stateManager.turn;
     }
 
+    /** Sets whose turn it is, e.g. when a board is rebuilt from the move history. */
+    setTurn(turn: "white" | "black") {
+        this.stateManager.turn = turn;
+    }
+
     clone(): BoardClass {
         const clonedBoard = new BoardClass(undefined, undefined, this.width, this.height, this.gridType);
         clonedBoard.stateManager = this.stateManager.clone();
