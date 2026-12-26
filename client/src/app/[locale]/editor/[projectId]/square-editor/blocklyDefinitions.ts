@@ -129,6 +129,22 @@ export const defineCustomBlocks = () => {
             this.setTooltip("Compares a variable or literal ('left') to another variable or literal ('right'), then runs the THEN or ELSE branch before continuing.");
         }
     };
+
+    // Loop. 'count' is a whole number, or the name of an existing square variable. The blocks
+    // in DO run that many times; the built-in variable "counter" is the round (1, 2, 3...).
+    Blockly.Blocks['repeat'] = {
+        init: function() {
+            this.appendDummyInput()
+                .appendField("repeat")
+                .appendField(new Blockly.FieldTextInput("3"), "count")
+                .appendField("times");
+            this.appendStatementInput("DO").setCheck("Effect").appendField("do");
+            this.setPreviousStatement(true, "Effect");
+            this.setNextStatement(true, "Effect");
+            this.setColour("#8B5CF6");
+            this.setTooltip("Runs the blocks inside it several times. Type a number or a variable name. The variable 'counter' tells which round it is (1, 2, 3...).");
+        }
+    };
 };
 
 /**

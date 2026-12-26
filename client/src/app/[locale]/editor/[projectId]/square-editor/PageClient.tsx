@@ -106,6 +106,15 @@ const BLOCK_TEMPLATES: BlockTemplate[] = [
         color: '#8B5CF6',
         description: 'Compare a variable (or literal) to a value or another variable, then branch into THEN or ELSE.',
         width: 440
+    },
+    {
+        id: 'repeat',
+        type: 'effect',
+        label: 'repeat',
+        category: 'effects',
+        color: '#8B5CF6',
+        description: "Run the blocks inside several times. Enter a number or a variable name; the variable 'counter' is the round (1, 2, 3...).",
+        width: 320
     }
 ];
 
@@ -301,6 +310,10 @@ export default function SquareLogicPageClient({ projectId }: { projectId: string
                 const elseBlock = block.getInputTargetBlock('ELSE');
                 if (thenBlock) (blockDef as any).thenChildId = thenBlock.id;
                 if (elseBlock) (blockDef as any).elseChildId = elseBlock.id;
+            }
+            if (block.type === 'repeat') {
+                const body = block.getInputTargetBlock('DO');
+                if (body) (blockDef as any).bodyChildId = body.id;
             }
 
             return blockDef;
