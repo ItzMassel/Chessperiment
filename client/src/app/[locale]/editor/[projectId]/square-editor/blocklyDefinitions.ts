@@ -49,13 +49,13 @@ export const defineCustomBlocks = () => {
         }
     };
 
-    Blockly.Blocks['transform'] = {
+    Blockly.Blocks['transform-piece'] = {
         init: function() {
             this.appendDummyInput()
                 .appendField("transform into")
                 .appendField(new Blockly.FieldDropdown([["Queen", "Queen"], ["Rook", "Rook"], ["Bishop", "Bishop"], ["Knight", "Knight"], ["Pawn", "Pawn"], ["King", "King"]]), "pieceType")
-                .appendField("side")
-                .appendField(new Blockly.FieldDropdown([["Same", "Same"], ["Opposite", "Opposite"]]), "side");
+                .appendField("color")
+                .appendField(new Blockly.FieldDropdown([["Same", "Same"], ["Opposite", "Opposite"]]), "pieceColor");
             this.setPreviousStatement(true, "Effect");
             this.setNextStatement(true, "Effect");
             this.setColour("#4169E1");

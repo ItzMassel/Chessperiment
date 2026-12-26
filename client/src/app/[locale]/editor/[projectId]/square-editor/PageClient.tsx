@@ -54,7 +54,7 @@ const BLOCK_TEMPLATES: BlockTemplate[] = [
         width: 320
     },
     {
-        id: 'transform',
+        id: 'transform-piece',
         type: 'effect',
         label: 'transform',
         category: 'effects',
