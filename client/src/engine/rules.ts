@@ -85,7 +85,7 @@ export class ValidatorClass {
         const rookSquare = toSquare([rookFile, rank], this.board.gridType === 'square');
         const rook = this.board.getPiece(rookSquare);
 
-        if (!rook || rook.hasMoved) {
+        if (!rook || rook.type !== 'rook' || rook.color !== piece.color || rook.hasMoved) {
             return false;
         }
 
