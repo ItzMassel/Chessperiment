@@ -54,6 +54,15 @@ const BLOCK_TEMPLATES: BlockTemplate[] = [
         width: 320
     },
     {
+        id: 'transform',
+        type: 'effect',
+        label: 'transform',
+        category: 'effects',
+        color: '#4169E1',
+        description: 'Turn the piece on this square into another piece.',
+        width: 400
+    },
+    {
         id: 'disable-square',
         type: 'effect',
         label: 'disableSquare',

@@ -127,6 +127,24 @@ export class SquareLogicRunner {
                 }
                 break;
 
+            case 'transform':
+                if (context.piece && vals.pieceType) {
+                    const old = context.piece as Piece;
+                    const where = old.position;
+                    // Only a piece that is still standing there can change
+                    if (board.getPiece(where) === old) {
+                        const color = vals.side === 'Opposite' ? (old.color === 'white' ? 'black' : 'white') : old.color;
+                        // Keeps the id and square, so later blocks and logic act on the new piece
+                        const next = board.createPiece(old.id, String(vals.pieceType), color, where);
+                        if (next) {
+                            next.hasMoved = old.hasMoved;
+                            board.setPiece(where, next);
+                            context.piece = next;
+                        }
+                    }
+                }
+                break;
+
             case 'disable-square':
                 board.setActive(squareLogic.squareId, false);
                 board.triggerEffect('disable_square', squareLogic.squareId);
