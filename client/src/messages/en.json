@@ -528,13 +528,14 @@
                     "needNumber": "Enter a numeral value",
                     "nOnlyCount": "n can only be used as the count",
                     "symAtStart": "sym belongs at the very start of the notation.",
+                    "modifierAtStart": "sym, bounce and wrap belong at the very start of a move.",
                     "modifierTwice": "This modifier is already used on this move.",
                     "finishBeforeNext": "Finish the current move before starting a new one",
                     "minusPosition": "A minus only goes in front of x or y, right after the bracket or the comma.",
                     "countDone": "The count is already set. Press ; to start the next move.",
                     "zeroZero": "x and y can't both be 0",
                     "countMin": "The count must be at least 1",
-                    "syntax": "Can't read \"{segment}\". Expected something like run(1,0)n, sym(jump(2,1)) or run(1,0)1+reach.",
+                    "syntax": "Can't read \"{segment}\". Expected something like run(1,0)n, bounce(run(1,1)n), sym(jump(2,1)) or run(1,0)1+reach.",
                     "saved": "Saved"
                 }
             },
