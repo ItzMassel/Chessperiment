@@ -1,6 +1,6 @@
 import { Square } from './types';
 import { BoardClass as Board } from './board';
-import { King, Pawn, CustomPiece } from './piece';
+import { King, Pawn, CustomPiece, Piece } from './piece';
 import { toCoords, toSquare } from './utils';
 import { EffectExecutor } from './effects';
 
@@ -15,7 +15,7 @@ export class ValidatorClass {
         const squares = board.getSquares();
         for (const s in squares) {
             const piece = squares[s as Square];
-            if (piece && piece.color === attackerColor && board.isActive(s as Square)) {
+            if (piece && (piece.color === attackerColor || piece.neutral) && board.isActive(s as Square)) {
                 if (piece.canAttack(square, board)) {
                     return true;
                 }
@@ -50,7 +50,7 @@ export class ValidatorClass {
             const capturedPawnSquare = toSquare([toCoordsCoords[0], toCoordsCoords[1] - direction], this.board.gridType === 'square');
             const capturedPawn = this.board.getPiece(capturedPawnSquare);
 
-            if (capturedPawn instanceof Pawn && capturedPawn.color !== piece.color) {
+            if (capturedPawn instanceof Pawn && !Piece.sameSide(capturedPawn, piece)) {
                 const history = this.board.getHistory();
                 const lastMove = history[history.length - 1];
                 if (
@@ -144,7 +144,7 @@ export class ValidatorClass {
      */
     private isStructurallyLegal(from: Square, to: Square): boolean {
         const piece = this.board.getPiece(from);
-        if (!piece || piece.color !== this.board.getTurn()) {
+        if (!piece || !piece.canBeMovedBy(this.board.getTurn())) {
             return false;
         }
 
@@ -206,14 +206,16 @@ export class ValidatorClass {
             return false;
         }
 
-        const kingSquare = this.findKing(piece.color, tempBoard);
+        // A neutral piece is moved for the player whose turn it is, so that player's king must stay safe.
+        const side = piece.neutral ? this.board.getTurn() : piece.color;
+        const kingSquare = this.findKing(side, tempBoard);
         if (!kingSquare) {
             // If No King exists, we don't enforce King safety (allows pieces to move in testing or King-less variants).
             // But a king that was there and is gone after the move (slid off the board, exploded) is a lost king.
-            return !this.findKing(piece.color, this.board);
+            return !this.findKing(side, this.board);
         }
 
-        const attackerColor = piece.color === 'white' ? 'black' : 'white';
+        const attackerColor = side === 'white' ? 'black' : 'white';
         return !this.isSquareAttacked(kingSquare, attackerColor, tempBoard);
     }
     
@@ -313,7 +315,7 @@ export class ValidatorClass {
 
         for (const from in squares) {
             const piece = squares[from as Square];
-            if (piece && piece.color === color) {
+            if (piece && (piece.neutral || piece.color === color)) {
                 for (const to in squares) {
                     if (this.isLegal(from as Square, to as Square)) {
                         legalMoves.push({ from: from as Square, to: to as Square });
@@ -328,7 +330,7 @@ export class ValidatorClass {
         const squares = board.getSquares();
         for (const s in squares) {
             const piece = squares[s as Square];
-            if (piece && piece.type.toLowerCase() === 'king' && piece.color === color) {
+            if (piece && piece.type.toLowerCase() === 'king' && !piece.neutral && piece.color === color) {
                 return s as Square;
             }
         }

@@ -10,6 +10,22 @@ export abstract class Piece {
     color: "white" | "black";
     position: Square;
     hasMoved: boolean = false;
+    /**
+     * A neutral (grey) piece belongs to nobody: whoever's turn it is may move it, and both sides
+     * can capture it. Its `color` still decides which way it faces (white pieces move up).
+     */
+    neutral: boolean = false;
+
+    /** Same side = both neutral, or both owned by the same colour. Pieces of the same side can't capture each other. */
+    static sameSide(a: { color: string; neutral?: boolean }, b: { color: string; neutral?: boolean }): boolean {
+        if (a.neutral || b.neutral) return !!a.neutral && !!b.neutral;
+        return a.color === b.color;
+    }
+
+    /** May the player whose turn it is move this piece? */
+    canBeMovedBy(turn: string): boolean {
+        return this.neutral || this.color === turn;
+    }
 
     constructor(id: string, type: string, color: "white" | "black", position: Square, name?: string) {
         this.id = id;
@@ -199,7 +215,11 @@ export class CustomPiece extends Piece {
             Array.from({ length: board.width }, (_, x) => {
                 const square = toSquare([x, y], board.gridType === 'square');
                 if (!board.isActive(square)) return BLOCKED;
-                return board.getPiece(square)?.color ?? null;
+                const there = board.getPiece(square);
+                if (!there) return null;
+                // Neutral pieces are an enemy to everyone, except to other neutral pieces.
+                if (this.neutral) return there.neutral ? this.color : 'enemy';
+                return there.neutral ? 'neutral' : there.color;
             }),
         );
     }
@@ -222,7 +242,7 @@ export class CustomPiece extends Piece {
 
         // Standard: Cannot capture your own pieces
         const targetPiece = board.getPiece(to);
-        if (targetPiece && targetPiece.color === this.color) {
+        if (targetPiece && Piece.sameSide(targetPiece, this)) {
             return false;
         }
 
@@ -230,6 +250,7 @@ export class CustomPiece extends Piece {
             // Fallback to standard piece behavior if no custom rules defined
             const standardPiece = Piece.createStandard(this.id, this.type, this.color, from);
             if (standardPiece) {
+                standardPiece.neutral = this.neutral;
                 return standardPiece.isValidMove(from, to, board);
             }
         }
@@ -377,7 +398,7 @@ export class CustomPiece extends Piece {
 
     clone(): CustomPiece {
         const p = new CustomPiece(this.id, this.type, this.color, this.position, this.rules, this.logic, this.name, this.shape);
-        p.hasMoved = this.hasMoved;
+        p.hasMoved = this.hasMoved; p.neutral = this.neutral;
         p.variables = { ...this.variables };
         p.pixelsWhite = this.pixelsWhite;
         p.pixelsBlack = this.pixelsBlack;
@@ -412,7 +433,7 @@ export class Pawn extends Piece {
             // Capture
             if (captures.some(c => c.dq === dq && c.dr === dr)) {
                 const destinationPiece = board.getPiece(to);
-                return destinationPiece !== null && destinationPiece.color !== this.color;
+                return destinationPiece !== null && !Piece.sameSide(destinationPiece, this);
             }
 
             return false;
@@ -437,7 +458,7 @@ export class Pawn extends Piece {
 
         if (diffX === 1 && diffY === direction) {
             const destinationPiece = board.getPiece(to);
-            return destinationPiece !== null && destinationPiece.color !== this.color;
+            return destinationPiece !== null && !Piece.sameSide(destinationPiece, this);
         }
 
         return false;
@@ -467,7 +488,7 @@ export class Pawn extends Piece {
 
     clone(): Pawn {
         const p = new Pawn(this.id, this.color, this.position);
-        p.hasMoved = this.hasMoved;
+        p.hasMoved = this.hasMoved; p.neutral = this.neutral;
         return p;
     }
 }
@@ -498,7 +519,7 @@ export class Knight extends Piece {
             if (!isKnightJump) return false;
 
             const destinationPiece = board.getPiece(to);
-            return destinationPiece === null || destinationPiece.color !== this.color;
+            return destinationPiece === null || !Piece.sameSide(destinationPiece, this);
         }
 
         const fromCoords = toCoords(from);
@@ -507,7 +528,7 @@ export class Knight extends Piece {
         const diffY = Math.abs(fromCoords[1] - toCoordsCoords[1]);
 
         const destinationPiece = board.getPiece(to);
-        if (destinationPiece !== null && destinationPiece.color === this.color) {
+        if (destinationPiece !== null && Piece.sameSide(destinationPiece, this)) {
             return false;
         }
 
@@ -520,7 +541,7 @@ export class Knight extends Piece {
 
     clone(): Knight {
         const p = new Knight(this.id, this.color, this.position);
-        p.hasMoved = this.hasMoved;
+        p.hasMoved = this.hasMoved; p.neutral = this.neutral;
         return p;
     }
 }
@@ -538,7 +559,7 @@ export class Bishop extends Piece {
             const dr = tr - fr;
             if (!(dq === dr || dq === -2 * dr || 2 * dq === -dr)) return false;
             const destinationPiece = board.getPiece(to);
-            if (destinationPiece !== null && destinationPiece.color === this.color) return false;
+            if (destinationPiece !== null && Piece.sameSide(destinationPiece, this)) return false;
             const dist = Math.abs(dq === dr ? dq : (dq === -2*dr ? dr : dq/2));
             const sqDir = { q: dq / dist, r: dr / dist };
             for (let i = 1; i < dist; i++) {
@@ -554,7 +575,7 @@ export class Bishop extends Piece {
         const diffY = Math.abs(fromCoords[1] - toCoordsCoords[1]);
         if (diffX !== diffY) return false;
         const destinationPiece = board.getPiece(to);
-        if (destinationPiece !== null && destinationPiece.color === this.color) return false;
+        if (destinationPiece !== null && Piece.sameSide(destinationPiece, this)) return false;
         const xDirection = toCoordsCoords[0] > fromCoords[0] ? 1 : -1;
         const yDirection = toCoordsCoords[1] > fromCoords[1] ? 1 : -1;
         for (let i = 1; i < diffX; i++) {
@@ -570,7 +591,7 @@ export class Bishop extends Piece {
 
     clone(): Bishop {
         const p = new Bishop(this.id, this.color, this.position);
-        p.hasMoved = this.hasMoved;
+        p.hasMoved = this.hasMoved; p.neutral = this.neutral;
         return p;
     }
 }
@@ -588,7 +609,7 @@ export class Rook extends Piece {
             const dr = tr - fr;
             if (!(dq === 0 || dr === 0 || dq === -dr)) return false;
             const destinationPiece = board.getPiece(to);
-            if (destinationPiece !== null && destinationPiece.color === this.color) return false;
+            if (destinationPiece !== null && Piece.sameSide(destinationPiece, this)) return false;
             const dist = Math.max(Math.abs(dq), Math.abs(dr), Math.abs(-dq - dr));
             const sqDir = { q: dq / dist, r: dr / dist };
             for (let i = 1; i < dist; i++) {
@@ -604,7 +625,7 @@ export class Rook extends Piece {
         const diffY = Math.abs(fromCoords[1] - toCoordsCoords[1]);
         if (diffX !== 0 && diffY !== 0) return false;
         const destinationPiece = board.getPiece(to);
-        if (destinationPiece !== null && destinationPiece.color === this.color) return false;
+        if (destinationPiece !== null && Piece.sameSide(destinationPiece, this)) return false;
         if (diffX === 0) {
             const yDirection = toCoordsCoords[1] > fromCoords[1] ? 1 : -1;
             for (let i = 1; i < diffY; i++) {
@@ -627,7 +648,7 @@ export class Rook extends Piece {
 
     clone(): Rook {
         const p = new Rook(this.id, this.color, this.position);
-        p.hasMoved = this.hasMoved;
+        p.hasMoved = this.hasMoved; p.neutral = this.neutral;
         return p;
     }
 }
@@ -640,10 +661,10 @@ export class Queen extends Piece {
 
     isValidMove(from: Square, to: Square, board: BoardClass): boolean {
         if (board.gridType === 'hex') {
-            return this.canAttack(to, board) && (board.getPiece(to) === null || board.getPiece(to)?.color !== this.color);
+            return this.canAttack(to, board) && (board.getPiece(to) === null || !Piece.sameSide(board.getPiece(to)!, this));
         }
         // A queen's move is valid if it's a valid rook or bishop move
-        return this.canAttack(to, board) && (board.getPiece(to) === null || board.getPiece(to)?.color !== this.color);
+        return this.canAttack(to, board) && (board.getPiece(to) === null || !Piece.sameSide(board.getPiece(to)!, this));
     }
 
     canAttack(target: Square, board: BoardClass): boolean {
@@ -717,7 +738,7 @@ export class Queen extends Piece {
 
     clone(): Queen {
         const p = new Queen(this.id, this.color, this.position);
-        p.hasMoved = this.hasMoved;
+        p.hasMoved = this.hasMoved; p.neutral = this.neutral;
         return p;
     }
 }
@@ -746,7 +767,7 @@ export class King extends Piece {
         const diffY = Math.abs(fromCoords[1] - toCoordsCoords[1]);
 
         const destinationPiece = board.getPiece(to);
-        if (destinationPiece !== null && destinationPiece.color === this.color) {
+        if (destinationPiece !== null && Piece.sameSide(destinationPiece, this)) {
             return false;
         }
 
@@ -759,7 +780,7 @@ export class King extends Piece {
 
     clone(): King {
         const p = new King(this.id, this.color, this.position);
-        p.hasMoved = this.hasMoved;
+        p.hasMoved = this.hasMoved; p.neutral = this.neutral;
         return p;
     }
 }

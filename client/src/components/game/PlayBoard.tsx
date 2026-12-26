@@ -49,6 +49,7 @@ const DraggablePiece = React.memo(({ piece, size, amIAtTurn }: { piece: Piece; s
                 <PieceRenderer
                     type={piece.type}
                     color={piece.color}
+                    neutral={piece.neutral}
                     size={size}
                     hasLogic={(piece as any).isCustom}
                     variables={(piece as any).variables}
@@ -299,7 +300,16 @@ interface PlayBoardProps {
 }
 
 // Helper to create piece instance
-function createPieceFromData(id: string, type: string, color: string, position: string, customPieces: any[]): Piece {
+function createPieceFromData(id: string, type: string, rawColor: string, position: string, customPieces: any[]): Piece {
+    // "grey" is a neutral piece: it faces like a white one but either player may move it.
+    const neutral = rawColor === 'grey';
+    const color = neutral ? 'white' : rawColor;
+    const created = createOwnedPiece(id, type, color, position, customPieces);
+    created.neutral = neutral;
+    return created;
+}
+
+function createOwnedPiece(id: string, type: string, color: string, position: string, customPieces: any[]): Piece {
     // Look up by both name AND id (since placedPieces stores either)
     const customProto = customPieces.find(cp => cp.name === type || cp.id === type);
     let newPiece: Piece;
@@ -856,7 +866,7 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
         const piece = board.getSquares()[selectedSquare];
         if (!piece) return new Set<string>();
         if (isOnline) { } // Server decides validity
-        else if (validationEnabled && piece.color !== currentTurn) return new Set<string>();
+        else if (validationEnabled && !piece.canBeMovedBy(currentTurn)) return new Set<string>();
         const legalMoves = game.getLegalMoves(piece.color);
         const movesFromSelected = legalMoves.filter(m => m.from === selectedSquare);
         return new Set(movesFromSelected.map(m => m.to));
@@ -997,7 +1007,7 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
                 setActivePiece(piece);
                 setSelectedSquare(e.active.id as Square);
             }
-        } else if (piece && (!validationEnabled || piece.color === currentTurn)) {
+        } else if (piece && (!validationEnabled || piece.canBeMovedBy(currentTurn))) {
             setActivePiece(piece);
             setSelectedSquare(e.active.id as Square);
         }
@@ -1145,7 +1155,7 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
                     setSelectedSquare(null);
                 } else {
                     const pieceOnTarget = squares[pos];
-                    if (pieceOnTarget && (!validationEnabled || pieceOnTarget.color === currentTurn)) {
+                    if (pieceOnTarget && (!validationEnabled || pieceOnTarget.canBeMovedBy(currentTurn))) {
                         setSelectedSquare(pos);
                     } else {
                         setSelectedSquare(null);
@@ -1154,7 +1164,7 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
             }
         } else {
             const piece = squares[pos];
-            if (piece && (!validationEnabled || piece.color === currentTurn)) {
+            if (piece && (!validationEnabled || piece.canBeMovedBy(currentTurn))) {
                 setSelectedSquare(pos);
             }
         }
@@ -1479,8 +1489,8 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
 
                                             // Determine if it's my turn to allow interaction
                                             const piece = squares[pos];
-                                            const pieceOwner = piece?.color === currentTurn;
-                                            const canInteract = isOnline ? !waitingForOpponent : (!waitingForOpponent && (!validationEnabled || piece?.color === currentTurn));
+                                            const pieceOwner = !!piece?.canBeMovedBy(currentTurn);
+                                            const canInteract = isOnline ? !waitingForOpponent : (!waitingForOpponent && (!validationEnabled || pieceOwner));
 
                                             return (
                                                 <BoardSquare

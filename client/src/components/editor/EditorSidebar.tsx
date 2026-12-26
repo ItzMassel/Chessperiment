@@ -182,6 +182,36 @@ export default function EditorSidebar({ editMode, setEditMode, selectedPiece, se
                         ))}
                     </div>
 
+                    {/* Neutral Grey Pieces: whoever's turn it is can move them, both sides can capture them */}
+                    <h4 className="text-[10px] font-black uppercase tracking-[0.2em] text-stone-400 mt-6 mb-3 ml-1 flex items-center gap-2">
+                        <div className="w-2 h-2 rounded-full bg-stone-500 border border-stone-400" />
+                        Grey (neutral)
+                    </h4>
+                    <div className="grid grid-cols-3 lg:grid-cols-6 gap-3">
+                        {pieceTypes.map(type => (
+                            <button
+                                key={`grey_${type}`}
+                                onClick={() => handlePieceSelect(type, 'grey')}
+                                className={`flex flex-col items-center justify-center aspect-square p-2 rounded-2xl border transition-all ${selectedPiece.type === type && selectedPiece.color === 'grey'
+                                    ? 'bg-accent/20 border-accent shadow-md scale-105 z-10'
+                                    : 'bg-white dark:bg-bg/20 border-stone-200 dark:border-gray-200/10 hover:border-accent/40 hover:bg-accent/5'
+                                    }`}
+                            >
+                                <div className="w-12 h-12 relative mb-1">
+                                    <Image
+                                        src={getPieceImage(boardStyle, 'white', type)}
+                                        alt={type}
+                                        fill
+                                        unoptimized
+                                        className="object-contain drop-shadow-sm bg-transparent"
+                                        style={{ filter: 'grayscale(1) brightness(0.65)' }}
+                                    />
+                                </div>
+                                <span className="text-[8px] font-black uppercase tracking-tighter opacity-40">{tg(type.toLowerCase() as any)}</span>
+                            </button>
+                        ))}
+                    </div>
+
                     {/* Custom Pieces Section Header */}
                     <div className="mt-10 flex items-center justify-between mb-4">
                         <h3 className="text-sm font-semibold uppercase tracking-wider opacity-80 flex items-center gap-2 text-stone-900 dark:text-stone-100">
