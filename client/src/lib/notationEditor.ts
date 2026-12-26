@@ -5,6 +5,8 @@ The notation field is a plain text field holding e.g.  run(1,1)n;sym(jump(2,1))
 and, wrapped around a move, the modifier sym(.
 x, y and the count can also use a variable of the piece (made in the advanced piece editor):
 run(reach,1)n  run(1,-reach)  run(1,0)2+reach  - "name" is its value, "2+name" two more than it.
+Moves can be chained with "+": run(1,0)n+jump(1,1) first slides like a rook, then steps like a king.
+Every part is optional (the piece may stop after any part) and a chain can have any number of parts.
 These are pure functions so they can be tested without a browser:
 
   applyKey      what a keypad key does at the caret
@@ -52,13 +54,30 @@ function modifiersOf(move: Move): Modifier[] {
   return MODIFIERS.filter(() => move.modifier === "sym");
 }
 
+function formatPart(m: Move): string {
+  const mods = modifiersOf(m);
+  return `${mods.map((mod) => `${mod}(`).join("")}${m.kind}(${formatAmount(m.x)},${formatAmount(m.y)})${formatCount(m.count)}${")".repeat(mods.length)}`;
+}
+
+/** Chained moves are joined with "+": run(1,0)n+jump(1,1) */
 export function formatMoves(moves: Move[]): string {
-  return moves
-    .map((m) => {
-      const mods = modifiersOf(m);
-      return `${mods.map((mod) => `${mod}(`).join("")}${m.kind}(${formatAmount(m.x)},${formatAmount(m.y)})${formatCount(m.count)}${")".repeat(mods.length)}`;
-    })
-    .join(";");
+  return moves.map((m) => [m, ...(m.then ?? [])].map(formatPart).join("+")).join(";");
+}
+
+/** A "+" that joins two chained moves: the next part starts with sym( run( or jump(. (A "+" inside a count, like 2+name, is not one.) */
+const CHAIN_SPLIT = /\+(?=(?:sym\(|run\(|jump\())/;
+
+/** Where the move being typed starts: after the last ";" or the last "+" that chains moves. */
+function currentPartStart(value: string): number {
+  let cut = value.lastIndexOf(";") + 1;
+  const rest = value.slice(cut);
+  const re = new RegExp(CHAIN_SPLIT.source, "g");
+  for (const m of rest.matchAll(re)) cut = value.lastIndexOf(";") + 1 + (m.index ?? 0) + 1;
+  // a trailing "+" right after a finished part also starts the next one
+  if (value.length > cut && value.endsWith("+") && /\)(?:\d+|n|[A-Za-z_]\w*)?\+$|\)\+$/.test(value) && cut < value.length - 1) {
+    cut = value.length;
+  }
+  return cut;
 }
 
 // --- reading --------------------------------------------------------------------
@@ -76,25 +95,36 @@ export function parseNotation(value: string): ParseResult {
     const segment = raw.replace(/\s+/g, "");
     if (segment === "") continue;
 
-    const match = MOVE.exec(segment);
-    if (!match) return { error: "syntax", segment };
-
-    const [, prefix, kind, xText, yText, countText, closers] = match;
-    const mods = [...prefix.matchAll(/(sym)\(/g)].map((m) => m[1] as Modifier);
-    // A closing ")" only belongs there when it closes a modifier that was opened, and each modifier is used once
-    if (closers.length > mods.length || new Set(mods).size !== mods.length) return { error: "syntax", segment };
-
-    const x = parseAmount(xText);
-    const y = parseAmount(yText);
-    if (x === 0 && y === 0) return { error: "zeroZero" };
-    if (countText === "0") return { error: "countMin" };
-
-    const move: Move = { kind, x, y };
-    if (countText) move.count = parseCount(countText);
-    if (mods.includes("sym")) move.modifier = "sym";
-    moves.push(move);
+    const parts: Move[] = [];
+    for (const text of segment.split(CHAIN_SPLIT)) {
+      const part = parsePart(text);
+      if ("error" in part) return part.error === "syntax" ? { error: "syntax", segment } : part;
+      parts.push(part.move);
+    }
+    const [head, ...then] = parts;
+    moves.push(then.length > 0 ? { ...head, then } : head);
   }
   return { moves };
+}
+
+function parsePart(segment: string): { move: Move } | { error: FeedbackKey | "syntax" } {
+  const match = MOVE.exec(segment);
+  if (!match) return { error: "syntax" };
+
+  const [, prefix, kind, xText, yText, countText, closers] = match;
+  const mods = [...prefix.matchAll(/(sym)\(/g)].map((m) => m[1] as Modifier);
+  // A closing ")" only belongs there when it closes a modifier that was opened, and each modifier is used once
+  if (closers.length > mods.length || new Set(mods).size !== mods.length) return { error: "syntax" };
+
+  const x = parseAmount(xText);
+  const y = parseAmount(yText);
+  if (x === 0 && y === 0) return { error: "zeroZero" };
+  if (countText === "0") return { error: "countMin" };
+
+  const move: Move = { kind, x, y };
+  if (countText) move.count = parseCount(countText);
+  if (mods.includes("sym")) move.modifier = "sym";
+  return { move };
 }
 
 function parseAmount(text: string): Amount {
@@ -146,9 +176,9 @@ export function applyKey(value: string, start: number, end: number, key: string 
   const label = String(key);
   if (start !== end || start < value.length) return insert(value, start, end, label);
 
-  const cut = value.lastIndexOf(";");
-  const head = value.slice(0, cut + 1);
-  const segment = value.slice(cut + 1);
+  const cut = currentPartStart(value);
+  const head = value.slice(0, cut);
+  const segment = value.slice(cut);
   const done = (next: string): KeyResult => ({ value: head + next, caret: (head + next).length });
 
   const complete = AFTER_Y.test(segment) || AFTER_COUNT.test(segment);
@@ -209,6 +239,12 @@ export function applyKey(value: string, start: number, end: number, key: string 
     return complete ? { error: "countDone" } : { error: "nOnlyCount" };
   }
 
+  if (label === "+") {
+    // Chains the next move onto this one: run(1,0)n+jump(1,1)
+    if (!complete) return { error: "finishBeforeNext" };
+    return done(closeOpen(segment) + "+");
+  }
+
   if (label === ";") {
     if (!complete) return { error: "finishBeforeNext" };
     return { value: head + closeOpen(segment) + ";", caret: (head + closeOpen(segment) + ";").length };
@@ -224,9 +260,9 @@ export function applyKey(value: string, start: number, end: number, key: string 
 export function applyVariable(value: string, start: number, end: number, name: string): KeyResult {
   if (start !== end || start < value.length) return insert(value, start, end, name);
 
-  const cut = value.lastIndexOf(";");
-  const head = value.slice(0, cut + 1);
-  const segment = value.slice(cut + 1);
+  const cut = currentPartStart(value);
+  const head = value.slice(0, cut);
+  const segment = value.slice(cut);
   const done = (next: string): KeyResult => ({ value: head + next, caret: (head + next).length });
 
   if (segment === "" || OPEN_MODIFIERS.test(segment)) return { error: "chooseKind" };
