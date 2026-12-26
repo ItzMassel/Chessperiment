@@ -627,6 +627,19 @@ export default function LogicPageClient({ id, projectId }: { id: string, project
 
                 {/* 3. MAIN CANVAS */}
                 <div className="flex-1 relative bg-[#0c0e12]">
+                    <button
+                        onClick={() => { void flushSaveNow(); }}
+                        disabled={saveState === 'saving'}
+                        className={`absolute top-4 right-4 z-30 px-5 py-3 rounded-2xl font-black text-xs uppercase tracking-widest flex items-center gap-2 shadow-xl transition-all active:scale-95 disabled:opacity-60 ${
+                            saveState === 'error' ? 'bg-red-500 hover:bg-red-600 text-white'
+                            : saveState === 'saved' ? 'bg-white/10 hover:bg-white/15 text-white/70'
+                            : 'bg-amber-500 hover:bg-amber-600 text-black'
+                        }`}
+                        title={saveState === 'error' ? 'Saving failed. Click to try again.' : 'Save Logic'}
+                    >
+                        {saveState === 'saving' ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
+                        {saveState === 'saving' ? 'Saving' : saveState === 'error' ? 'Retry' : saveState === 'dirty' ? 'Save' : 'Saved'}
+                    </button>
                     <div
                         className="w-full h-full blockly-parent custom-blockly"
                         onDragOver={handleDragOver}
