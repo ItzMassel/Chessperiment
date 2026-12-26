@@ -500,8 +500,8 @@ export default function PageClient({ projectId }: PageClientProps) {
     }
 
     return (
-        <div className="relative min-h-screen">
-            <div className="pt-24 pb-32 px-4 flex flex-col items-center w-full relative">
+        <div className="relative min-h-screen lg:grid lg:grid-cols-[minmax(0,1fr)_26rem] lg:items-start">
+            <div className="pt-24 pb-32 px-4 flex flex-col items-center w-full min-w-0 relative">
                 <Link
                     href={`/editor/${projectId}`}
                     className="absolute top-8 left-8 p-2 text-stone-400 hover:text-stone-900 dark:text-stone-500 dark:hover:text-white transition-colors rounded-lg hover:bg-black/5 dark:hover:bg-white/5 z-50 hidden md:flex"
@@ -607,6 +607,7 @@ export default function PageClient({ projectId }: PageClientProps) {
                 )}
             </div>
 
+            <div className="lg:sticky lg:top-20 lg:h-[calc(100vh-5rem)] lg:border-l lg:border-stone-200 dark:lg:border-white/10 min-w-0">
             <PieceEditorSidebar
                 pieces={project.customPieces as any}
                 selectedPieceId={selectedPieceId}
@@ -657,6 +658,7 @@ export default function PageClient({ projectId }: PageClientProps) {
                 showTestBoard={showTestBoard}
                 onToggleTestBoard={() => setShowTestBoard(!showTestBoard)}
             />
+            </div>
         </div>
     );
 }
