@@ -67,6 +67,8 @@ export class BoardStateManager {
     }
 
     isActive(square: Square): boolean {
+        // A square that is not part of the board (like g0) is never active
+        if (!(square in this.squares)) return false;
         if (!this.activeSquares) return true;
         return this.activeSquares.has(square);
     }
