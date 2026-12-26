@@ -100,10 +100,10 @@ const DraggableBenchPiece = React.memo(({ piece, size, canUse, selected, title, 
     prev.selected === next.selected && prev.title === next.title && prev.size === next.size);
 
 // What the history keeps for each position: the squares and the bench.
-type BoardSnapshot = { squares: Record<string, any>; bench: any[] };
+type BoardSnapshot = { squares: Record<string, any>; bench: any[]; turn?: 'white' | 'black' };
 
 const takeSnapshot = (b: BoardClass): BoardSnapshot =>
-    JSON.parse(JSON.stringify({ squares: b.getSquares(), bench: b.getBench() }));
+    JSON.parse(JSON.stringify({ squares: b.getSquares(), bench: b.getBench(), turn: b.getTurn() }));
 
 // Helper to render a human-readable summary of move rules
 const VAR_LABELS: Record<string, string> = {
@@ -965,6 +965,8 @@ export default function PlayBoard({ project, projectId, roomId, mode, isMarketpl
         );
         restoredBoard.pieceDefinitions = activeProject.customPieces || [];
         restoredBoard.benchEnabled = !isOnline;
+        // Side to move: from the snapshot, else by move parity (white moves first).
+        restoredBoard.setTurn(historySnapshots[index].turn ?? (index % 2 === 0 ? 'white' : 'black'));
 
         const restoredGame = new Game(restoredBoard);
         setGame(restoredGame);
