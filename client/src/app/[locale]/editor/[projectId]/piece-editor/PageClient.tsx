@@ -63,8 +63,32 @@ export default function PageClient({ projectId }: PageClientProps) {
     const [currentVariables, setCurrentVariables] = useState<{ id: string, name: string }[]>([]);
 
     // History for undo/redo
-    const [history, setHistory] = useState<any[]>([]);
-    const [historyIndex, setHistoryIndex] = useState(-1);
+    // Each history entry is a snapshot of both colour versions, so Invert and Clear can be undone too.
+    const [historyState, setHistoryState] = useState<{ entries: { white: string[][]; black: string[][] }[]; index: number }>({ entries: [], index: -1 });
+    const history = historyState.entries;
+    const historyIndex = historyState.index;
+    const [maxUndoSteps, setMaxUndoSteps] = useState(10);
+    const maxUndoStepsRef = useRef(10);
+    useEffect(() => {
+        try {
+            const stored = parseInt(localStorage.getItem('pieceEditorUndoSteps') || '', 10);
+            if (!isNaN(stored) && stored >= 1 && stored <= 200) {
+                setMaxUndoSteps(stored);
+                maxUndoStepsRef.current = stored;
+            }
+        } catch { /* ignore */ }
+    }, []);
+    const updateMaxUndoSteps = useCallback((value: number) => {
+        const v = Math.max(1, Math.min(200, Math.floor(value) || 1));
+        setMaxUndoSteps(v);
+        maxUndoStepsRef.current = v;
+        try { localStorage.setItem('pieceEditorUndoSteps', String(v)); } catch { /* ignore */ }
+        setHistoryState(prev => {
+            const excess = prev.entries.length - (v + 1);
+            if (excess <= 0) return prev;
+            return { entries: prev.entries.slice(excess), index: Math.max(0, prev.index - excess) };
+        });
+    }, []);
     const gridSize = 64;
     const SAVE_DEBOUNCE_MS = 1500;
     const lastSavedDataRef = useRef(JSON.stringify({ name: currentName, variables: currentVariables }));
@@ -85,10 +109,12 @@ export default function PageClient({ projectId }: PageClientProps) {
             setCurrentMoves(piece.moves || []);
             setCurrentVariables(piece.variables || []);
             lastSavedDataRef.current = JSON.stringify({ name: piece.name, variables: piece.variables || [] });
-            setHistory([JSON.parse(JSON.stringify(editingColor === 'white' ? piece.pixelsWhite : piece.pixelsBlack))]);
-            setHistoryIndex(0);
+            setHistoryState({
+                entries: [JSON.parse(JSON.stringify({ white: piece.pixelsWhite, black: piece.pixelsBlack }))],
+                index: 0
+            });
         }
-    }, [project, editingColor]);
+    }, [project]);
 
     // Initial piece selection
     // Note: We use a separate state to track if we've done the initial selection to avoid re-selecting when project updates
@@ -110,16 +136,6 @@ export default function PageClient({ projectId }: PageClientProps) {
             }
         }
     }, [loading, project, initialPieceId, selectPiece, hasSelectedInitial]);
-
-    useEffect(() => {
-        if (!selectedPieceId || !project) return;
-        const piece = project.customPieces.find(p => p.id === selectedPieceId);
-        if (piece) {
-            const pixels = editingColor === 'white' ? currentPixelsWhite : currentPixelsBlack;
-            setHistory([JSON.parse(JSON.stringify(pixels))]);
-            setHistoryIndex(0);
-        }
-    }, [editingColor, selectedPieceId]);
 
     const createNewPiece = async () => {
         if (!project) return;
@@ -217,33 +233,45 @@ export default function PageClient({ projectId }: PageClientProps) {
         }
     };
 
-    const addToHistory = useCallback((newPixels: string[][]) => {
-        setHistory((prev: any[]) => {
-            const newHistory = prev.slice(0, historyIndex + 1);
-            newHistory.push(JSON.parse(JSON.stringify(newPixels)));
-            if (newHistory.length > 50) newHistory.shift();
-            return newHistory;
+    // Latest pixels, so history snapshots never use stale closures
+    const pixelsRef = useRef({ white: currentPixelsWhite, black: currentPixelsBlack });
+    pixelsRef.current = { white: currentPixelsWhite, black: currentPixelsBlack };
+
+    const pushHistory = useCallback((changes: { white?: string[][]; black?: string[][] }) => {
+        const snapshot = JSON.parse(JSON.stringify({
+            white: changes.white ?? pixelsRef.current.white,
+            black: changes.black ?? pixelsRef.current.black,
+        }));
+        pixelsRef.current = snapshot;
+        setHistoryState(prev => {
+            const entries = prev.entries.slice(0, prev.index + 1);
+            entries.push(snapshot);
+            const maxEntries = maxUndoStepsRef.current + 1;
+            while (entries.length > maxEntries) entries.shift();
+            return { entries, index: entries.length - 1 };
         });
-        setHistoryIndex(prev => prev + 1);
-    }, [historyIndex]);
+    }, []);
+
+    const addToHistory = useCallback((newPixels: string[][], variant: 'white' | 'black' = editingColor) => {
+        pushHistory(variant === 'white' ? { white: newPixels } : { black: newPixels });
+    }, [pushHistory, editingColor]);
+
+    const restoreHistory = useCallback((newIndex: number) => {
+        const entry = history[newIndex];
+        if (!entry) return;
+        setCurrentPixelsWhite(entry.white);
+        setCurrentPixelsBlack(entry.black);
+        setHistoryState(prev => ({ ...prev, index: newIndex }));
+        handleSavePieceRef.current({ pixelsWhite: entry.white, pixelsBlack: entry.black }, true);
+    }, [history]);
 
     const undo = useCallback(() => {
-        if (historyIndex > 0) {
-            const prevState = history[historyIndex - 1];
-            if (editingColor === 'white') setCurrentPixelsWhite(prevState);
-            else setCurrentPixelsBlack(prevState);
-            setHistoryIndex((prev: number) => prev - 1);
-        }
-    }, [historyIndex, history, editingColor]);
+        if (historyIndex > 0) restoreHistory(historyIndex - 1);
+    }, [historyIndex, restoreHistory]);
 
     const redo = useCallback(() => {
-        if (historyIndex < history.length - 1) {
-            const nextState = history[historyIndex + 1];
-            if (editingColor === 'white') setCurrentPixelsWhite(nextState);
-            else setCurrentPixelsBlack(nextState);
-            setHistoryIndex((prev: number) => prev + 1);
-        }
-    }, [historyIndex, history, editingColor]);
+        if (historyIndex < history.length - 1) restoreHistory(historyIndex + 1);
+    }, [historyIndex, history, restoreHistory]);
 
     // Keyboard shortcuts
     useEffect(() => {
@@ -300,7 +328,7 @@ export default function PageClient({ projectId }: PageClientProps) {
             if (selectedPieceId === pieceId) {
                 if (variant === 'white') { setCurrentPixelsWhite(pixels); }
                 else { setCurrentPixelsBlack(pixels); }
-                addToHistory(pixels);
+                addToHistory(pixels, variant);
                 handleSavePiece(variant === 'white' ? { pixelsWhite: pixels } : { pixelsBlack: pixels }, true);
             }
         };
@@ -430,9 +458,11 @@ export default function PageClient({ projectId }: PageClientProps) {
                 const inverted = src.map(row => row.map(pixel => invertLightness(pixel)));
                 if (args.source === 'white') {
                     setCurrentPixelsBlack(inverted);
+                    pushHistory({ black: inverted });
                     handleSavePiece({ pixelsBlack: inverted }, true);
                 } else {
                     setCurrentPixelsWhite(inverted);
+                    pushHistory({ white: inverted });
                     handleSavePiece({ pixelsWhite: inverted }, true);
                 }
                 return JSON.stringify({ success: true });
@@ -483,7 +513,7 @@ export default function PageClient({ projectId }: PageClientProps) {
                 return JSON.stringify({ success: true });
             },
         };
-    }, [project, user, selectedPieceId, currentPixelsWhite, currentPixelsBlack, currentMoves, editingColor, saveProject, selectPiece, addToHistory, handleSavePiece, projectId]);
+    }, [project, user, selectedPieceId, currentPixelsWhite, currentPixelsBlack, currentMoves, editingColor, saveProject, selectPiece, addToHistory, pushHistory, handleSavePiece, projectId]);
 
     useAIToolRegistration(pieceToolHandlers);
 
@@ -629,6 +659,8 @@ export default function PageClient({ projectId }: PageClientProps) {
                 redo={redo}
                 canUndo={historyIndex > 0}
                 canRedo={historyIndex < history.length - 1}
+                maxUndoSteps={maxUndoSteps}
+                onMaxUndoStepsChange={updateMaxUndoSteps}
                 onDeletePiece={handleDeletePiece}
                 onGenerateInvertedPiece={() => {
                     if (editingColor === 'white') {
@@ -636,6 +668,7 @@ export default function PageClient({ projectId }: PageClientProps) {
                             row.map(pixel => invertLightness(pixel))
                         );
                         setCurrentPixelsBlack(inverted);
+                        pushHistory({ black: inverted });
                         handleSavePiece({ pixelsBlack: inverted });
                         setEditingColor('black');
                     } else {
@@ -643,6 +676,7 @@ export default function PageClient({ projectId }: PageClientProps) {
                             row.map(pixel => invertLightness(pixel))
                         );
                         setCurrentPixelsWhite(inverted);
+                        pushHistory({ white: inverted });
                         handleSavePiece({ pixelsWhite: inverted });
                         setEditingColor('white');
                     }

@@ -413,6 +413,7 @@
             "moves": "Moves",
             "undo": "Undo",
             "redo": "Redo",
+            "undoSteps": "Undo steps",
             "yourCollection": "Your Collection",
             "add": "Add",
             "generateOpposite": "Generate Opposite Color",

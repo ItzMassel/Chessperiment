@@ -413,6 +413,7 @@
             "moves": "Züge",
             "undo": "Rückgängig",
             "redo": "Wiederholen",
+            "undoSteps": "Rückgängig-Schritte",
             "yourCollection": "Deine Sammlung",
             "add": "Hinzufügen",
             "generateOpposite": "Gegenfarbe generieren",
