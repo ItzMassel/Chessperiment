@@ -185,6 +185,7 @@ const tiles: Tile[] = [
   { id: "command-run", label: "run", variant: "command" },
   { id: "command-jump", label: "jump", variant: "command" },
   { id: "command-sym", label: "sym", variant: "command" },
+  { id: "command-not", label: "not", variant: "command" },
   { id: "command-n", label: "n", variant: "command" },
   { id: "command-minus", label: "-", variant: "command" },
   { id: "command-semicolon", label: ";", variant: "command" },

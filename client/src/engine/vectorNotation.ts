@@ -9,6 +9,8 @@ A piece's moves are plain objects, exactly as they are saved in its moves[]:
           and stops in front of the first piece in the way (enemies can be captured)
   jump    lands exactly on (x, y) and ignores whatever is in between
   sym     expands the move into all its mirrored / swapped variants (knight = jump(sym(2,1)))
+  exclude written not(...): the squares of that move are removed from everything else the piece
+          can reach. "Rook except where a king could go" = sym(run(1,0)n);not(sym(run(1,1)))
 
   Amount  x, y and count are a number, or { base, variable, sign? }: `base` plus (or, with
           sign -1, minus) the value of one of the piece's variables. The variables are the ones
@@ -38,6 +40,8 @@ export type Move = {
   y: Amount;
   count?: Count;
   modifier?: "sym";
+  /** The squares of this move are taken away from the piece's other moves (written not(...)). */
+  exclude?: true;
 };
 /** The piece's variables (the ones its logic changes), read by variable counts. */
 export type Variables = Record<string, unknown>;
@@ -124,6 +128,20 @@ export function getLegalMoves(
   moves: Move[],
   variables?: Variables,
 ): Coord[] {
+  // Moves marked `exclude` (written not(...)) take their squares away from all the other moves.
+  const found = collectSquares(board, from, color, moves.filter((m) => !m.exclude), variables);
+  if (found.size === 0 || !moves.some((m) => m.exclude)) return [...found.values()];
+  const removed = collectSquares(board, from, color, moves.filter((m) => m.exclude), variables);
+  return [...found.entries()].filter(([key]) => !removed.has(key)).map(([, square]) => square);
+}
+
+function collectSquares(
+  board: Board,
+  from: Coord,
+  color: string,
+  moves: Move[],
+  variables?: Variables,
+): Map<string, Coord> {
   const found = new Map<string, Coord>();
   const forward = color === "black" ? -1 : 1;
 
@@ -152,5 +170,5 @@ export function getLegalMoves(
     }
   }
 
-  return [...found.values()];
+  return found;
 }
