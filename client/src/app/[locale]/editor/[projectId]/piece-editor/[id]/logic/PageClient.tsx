@@ -295,6 +295,21 @@ export default function LogicPageClient({ id, projectId }: { id: string, project
         }
     }, []);
 
+    const spawnNumberBlock = useCallback((x?: number, y?: number) => {
+        if (!workspaceRef.current) return;
+        const ws = workspaceRef.current;
+        const block = ws.newBlock('math_number') as Blockly.BlockSvg;
+        block.setFieldValue('3', 'NUM');
+        block.initSvg();
+        block.render();
+        if (x !== undefined && y !== undefined) {
+            const workspacePoint = Blockly.utils.svgMath.screenToWsCoordinates(ws, new Blockly.utils.Coordinate(x, y));
+            block.moveTo(workspacePoint);
+        } else {
+            block.moveBy(100, 100);
+        }
+    }, []);
+
     const spawnVariableBlock = useCallback((variableName: string, x?: number, y?: number) => {
         if (!workspaceRef.current) return;
         const ws = workspaceRef.current;
@@ -402,6 +417,12 @@ export default function LogicPageClient({ id, projectId }: { id: string, project
         setDragGhost(e, 'Random 1-6', '#C026D3', 160);
     };
 
+    const handleNumberDragStart = (e: React.DragEvent) => {
+        e.dataTransfer.setData('plainNumber', 'true');
+        e.dataTransfer.effectAllowed = 'move';
+        setDragGhost(e, 'Number', '#C026D3', 160);
+    };
+
     const setDragGhost = (e: React.DragEvent, label: string, color: string, width: number) => {
         const ghost = document.createElement('div');
         ghost.style.position = 'absolute';
@@ -438,7 +459,10 @@ export default function LogicPageClient({ id, projectId }: { id: string, project
         const blockType = e.dataTransfer.getData('blockType');
         const variableName = e.dataTransfer.getData('variableName');
         const isRandomNumber = e.dataTransfer.getData('randomNumber');
-        if (blockType) {
+        const isPlainNumber = e.dataTransfer.getData('plainNumber');
+        if (isPlainNumber) {
+            spawnNumberBlock(e.clientX, e.clientY);
+        } else if (blockType) {
             spawnBlock(blockType, e.clientX, e.clientY);
         } else if (variableName) {
             spawnVariableBlock(variableName, e.clientX, e.clientY);
@@ -534,6 +558,21 @@ export default function LogicPageClient({ id, projectId }: { id: string, project
                                             </button>
                                         ))}
                                     </div>
+                                </div>
+
+                                <div>
+                                    <h3 className="text-xs font-bold text-stone-400 uppercase tracking-wider mb-3">Number</h3>
+                                    <button
+                                        draggable
+                                        onDragStart={handleNumberDragStart}
+                                        onClick={() => spawnNumberBlock()}
+                                        className="cursor-grab active:cursor-grabbing px-4 py-2 rounded-xl text-[11px] font-black uppercase bg-fuchsia-500/80 text-black shadow-lg border-b-4 border-black/20 hover:scale-105 transition-all"
+                                    >
+                                        # Number
+                                    </button>
+                                    <p className="text-[10px] text-stone-500 mt-2 leading-tight">
+                                        A plain constant number. Drop into any number field and type the value on the block.
+                                    </p>
                                 </div>
 
                                 <div>
