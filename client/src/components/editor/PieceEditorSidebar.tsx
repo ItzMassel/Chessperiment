@@ -28,6 +28,8 @@ interface PieceEditorSidebarProps {
     redo: () => void;
     canUndo: boolean;
     canRedo: boolean;
+    maxUndoSteps?: number;
+    onMaxUndoStepsChange?: (value: number) => void;
     onDeletePiece: (id: string) => void;
     onGenerateInvertedPiece: () => void;
     onImageUpload: (e: React.ChangeEvent<HTMLInputElement>) => void;
@@ -54,6 +56,8 @@ export default function PieceEditorSidebar({
     redo,
     canUndo,
     canRedo,
+    maxUndoSteps,
+    onMaxUndoStepsChange,
     onDeletePiece,
     onGenerateInvertedPiece,
     onImageUpload,
@@ -261,6 +265,22 @@ export default function PieceEditorSidebar({
                 >
                     <Redo2 size={18} />
                 </button>
+                {maxUndoSteps !== undefined && onMaxUndoStepsChange && (
+                    <label className="flex items-center gap-2 px-3 bg-white dark:bg-white/5 border border-stone-200 dark:border-white/10 rounded-2xl text-[10px] font-black uppercase tracking-widest text-stone-600 dark:text-white shadow-sm">
+                        {t('undoSteps')}
+                        <input
+                            type="number"
+                            min={1}
+                            max={200}
+                            value={maxUndoSteps}
+                            onChange={(e) => {
+                                const v = parseInt(e.target.value, 10);
+                                if (!isNaN(v)) onMaxUndoStepsChange(v);
+                            }}
+                            className="w-14 bg-transparent border border-stone-200 dark:border-white/10 rounded-lg px-2 py-1 text-xs font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-amber-500/50"
+                        />
+                    </label>
+                )}
             </div>
 
             {/* Pieces in Set */}
