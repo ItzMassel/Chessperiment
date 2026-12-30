@@ -147,7 +147,10 @@ export class BoardClass {
         }
 
         // Real contents win over the backfilled nulls.
+        // Entries outside the board (left over from a bigger board, or a negative square)
+        // are dropped, so they can never turn up as a destination.
         for (const sq in provided) {
+            if (!(sq in full)) continue;
             full[sq as Square] = provided[sq as Square];
         }
 

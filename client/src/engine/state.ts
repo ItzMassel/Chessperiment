@@ -84,6 +84,8 @@ export class BoardStateManager {
     }
 
     setPiece(square: Square, piece: PieceState | null) {
+        // Never invent a square that is not part of the board
+        if (!(square in this.squares)) return;
         this.squares[square] = piece;
     }
 
