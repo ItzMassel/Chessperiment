@@ -67,6 +67,8 @@ export class BoardStateManager {
     }
 
     isActive(square: Square): boolean {
+        // A square that is not part of the board (like g0) is never active
+        if (!(square in this.squares)) return false;
         if (!this.activeSquares) return true;
         return this.activeSquares.has(square);
     }
@@ -82,6 +84,8 @@ export class BoardStateManager {
     }
 
     setPiece(square: Square, piece: PieceState | null) {
+        // Never invent a square that is not part of the board
+        if (!(square in this.squares)) return;
         this.squares[square] = piece;
     }
 
