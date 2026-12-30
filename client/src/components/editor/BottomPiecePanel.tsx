@@ -12,7 +12,7 @@ interface BottomPiecePanelProps {
     project: Project;
     onSelectPiece?: (piece: { type: string, color: string, movement?: 'run' | 'jump' }) => void;
     selectedPiece?: { type: string, color: string, movement?: 'run' | 'jump' } | null;
-    onColorChange?: (color: 'white' | 'black') => void;
+    onColorChange?: (color: 'white' | 'black' | 'grey') => void;
 }
 
 const standardPieces = ['Pawn', 'Knight', 'Bishop', 'Rook', 'Queen', 'King'];
@@ -20,7 +20,7 @@ const standardPieces = ['Pawn', 'Knight', 'Bishop', 'Rook', 'Queen', 'King'];
 export default function BottomPiecePanel({ project, onSelectPiece, selectedPiece, onColorChange }: BottomPiecePanelProps) {
     const t = useTranslations('BottomPiecePanel');
     const [isExpanded, setIsExpanded] = useState(true);
-    const [selectedColor, setSelectedColor] = useState<'white' | 'black'>('white');
+    const [selectedColor, setSelectedColor] = useState<'white' | 'black' | 'grey'>('white');
     const [pieceMovements, setPieceMovements] = useState<Record<string, 'run' | 'jump'>>({});
     const [contextMenu, setContextMenu] = useState<{ x: number, y: number, piece: string } | null>(null);
 
@@ -82,6 +82,16 @@ export default function BottomPiecePanel({ project, onSelectPiece, selectedPiece
                         >
                             {t('black')}
                         </button>
+                        {/* Neutral grey pieces: whoever's turn it is can move them, both sides can capture them */}
+                        <button
+                            onClick={() => { setSelectedColor('grey'); onColorChange?.('grey'); }}
+                            className={`px-4 py-2 rounded-lg font-semibold transition-colors ${selectedColor === 'grey'
+                                ? 'bg-gray-500 text-white shadow-md'
+                                : 'bg-gray-300 dark:bg-gray-700 text-gray-600 dark:text-gray-400 hover:bg-gray-400 dark:hover:bg-gray-600'
+                                }`}
+                        >
+                            Grey
+                        </button>
                     </div>
 
                     {/* Standard Pieces */}
@@ -113,11 +123,12 @@ export default function BottomPiecePanel({ project, onSelectPiece, selectedPiece
                                     >
                                         <div className="w-full h-full relative pointer-events-none">
                                             <Image
-                                                src={getPieceImage('modern', selectedColor, piece)}
+                                                src={getPieceImage('modern', selectedColor === 'grey' ? 'white' : selectedColor, piece)}
                                                 alt={piece}
                                                 fill
                                                 unoptimized
                                                 className="object-contain"
+                                                style={selectedColor === 'grey' ? { filter: 'grayscale(1) brightness(0.65)' } : undefined}
                                             />
                                             {/* Status Indicator Badge */}
                                             <div className={`absolute -bottom-1 -right-1 text-[8px] px-1 rounded-full font-bold uppercase tracking-tighter ${currentMovement === 'jump' ? 'bg-orange-500 text-white' : 'bg-blue-500 text-white'
@@ -212,7 +223,7 @@ export default function BottomPiecePanel({ project, onSelectPiece, selectedPiece
                                                     type={piece.name}
                                                     color={selectedColor}
                                                     size={40}
-                                                    pixels={selectedColor === 'white' ? piece.pixelsWhite : piece.pixelsBlack}
+                                                    pixels={selectedColor === 'black' ? piece.pixelsBlack : piece.pixelsWhite}
                                                 />
                                             </div>
                                             <span className="text-[8px] text-gray-600 dark:text-gray-400 mt-1 truncate w-full text-center pointer-events-none">
