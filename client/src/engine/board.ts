@@ -326,14 +326,14 @@ export class BoardClass {
             // Also consider shared pieces at the destination for capture detection
             const sharedAtDest = this.getSharedPieces(to);
 
-            if (!force && destinationPiece && destinationPiece.color === piece.color) {
+            if (!force && destinationPiece && Piece.sameSide(destinationPiece, piece)) {
                 console.warn(`[Engine] Move rejected: Cannot capture own pieces (${piece.color} at ${from} vs ${destinationPiece.color} at ${to})`);
                 this.snapshots.pop();
                 return false;
             }
 
-            const isCapture = (destinationPiece !== null && destinationPiece.color !== piece.color)
-                || sharedAtDest.some(p => p.color !== piece.color && p.id !== piece.id);
+            const isCapture = (destinationPiece !== null && !Piece.sameSide(destinationPiece, piece))
+                || sharedAtDest.some(p => !Piece.sameSide(p, piece) && p.id !== piece.id);
 
             let pieceToMove = piece;
             // The promotion comes from the player, so it only counts for a pawn reaching the far row
@@ -341,7 +341,10 @@ export class BoardClass {
                 // Built from the project's definitions. It keeps the pawn's id and square, so that
                 // logic run during this move acts on the piece that is still standing there
                 const newPiece = this.createPiece(piece.id, PROMOTION_CODES[promotion] || promotion, piece.color, from);
-                if (newPiece) pieceToMove = newPiece;
+                if (newPiece) {
+                    newPiece.neutral = piece.neutral;
+                    pieceToMove = newPiece;
+                }
             }
 
             let movePrevented = false;
@@ -437,7 +440,7 @@ export class BoardClass {
 
                 // Also fire on-is-captured for shared pieces at destination
                 for (const sharedPiece of sharedAtDest) {
-                    if ((sharedPiece as any).isCustom && sharedPiece.color !== piece.color) {
+                    if ((sharedPiece as any).isCustom && !Piece.sameSide(sharedPiece, piece)) {
                         (sharedPiece as any).executeLogic('on-is-captured', commonContext, this);
                         if (commonContext.prevented || commonContext.movePrevented || commonContext.capturePrevented) {
                             capturePrevented = true;
@@ -509,7 +512,7 @@ export class BoardClass {
             // Remove all enemy pieces at 'to' (primary + any shared)
             if (isCapture) {
                 for (const sp of sharedAtDest) {
-                    if (sp.color !== piece.color) {
+                    if (!Piece.sameSide(sp, piece)) {
                         this.stateManager.removeSharedPiece(to, sp.id);
                     }
                 }

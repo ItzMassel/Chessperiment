@@ -18,6 +18,8 @@ interface PieceRendererProps {
     isUnderThreat?: boolean;
     recentTrigger?: string | null;
     recentEffect?: string | null;
+    /** A grey piece that belongs to neither player. */
+    neutral?: boolean;
 }
 
 export const PixelPiece = React.memo(({ pixels, image, size, className }: { pixels?: string[][], image?: string, size: number, className?: string }) => {
@@ -100,8 +102,12 @@ const PieceRenderer = React.memo(function PieceRenderer({
     hasLogic,
     isUnderThreat,
     recentTrigger,
-    recentEffect
+    recentEffect,
+    neutral: neutralProp
 }: PieceRendererProps) {
+    // "grey" is how a neutral piece is stored in a board: it looks like a white piece, drawn grey.
+    const neutral = neutralProp || color === 'grey';
+    if (color === 'grey') color = 'white';
     const [isMounted, setIsMounted] = React.useState(false);
     useEffect(() => {
         setIsMounted(true);
@@ -157,7 +163,10 @@ const PieceRenderer = React.memo(function PieceRenderer({
 
     // Wrap in container with state indicators
     return (
-        <div className="relative flex items-center justify-center w-full h-full">
+        <div
+            className="relative flex items-center justify-center w-full h-full"
+            style={neutral ? { filter: 'grayscale(1) brightness(0.65)' } : undefined}
+        >
             {pieceContent}
             <PieceStateIndicators
                 variables={variables}
@@ -172,6 +181,7 @@ const PieceRenderer = React.memo(function PieceRenderer({
 }, (prev, next) =>
     prev.type === next.type &&
     prev.color === next.color &&
+    prev.neutral === next.neutral &&
     prev.size === next.size &&
     prev.image === next.image &&
     prev.boardStyle === next.boardStyle &&

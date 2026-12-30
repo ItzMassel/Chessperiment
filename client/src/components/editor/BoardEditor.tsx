@@ -23,7 +23,7 @@ const gridMap: Record<string, GridType> = {
 const findCustomPiece = (collection: Record<string, any> | undefined, type: string, color: string) =>
     collection?.[`${type}_${color}`] ||
     collection?.[type] ||
-    Object.values(collection || {}).find((p: any) => p.name === type && p.color === color);
+    Object.values(collection || {}).find((p: any) => p.name === type && p.color === (color === 'grey' ? 'white' : color));
 
 const getPieceScale = (type: string) => {
     switch (type.toLowerCase()) {
